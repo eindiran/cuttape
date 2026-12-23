@@ -36,6 +36,13 @@ so do not add it up. A reel often has a minimum of thousands: take Cut Tape for 
 quantities. marketplace true means that a third party sells and ships the offer, and a
 separate shipping fee may apply.
 
+Wire, cable and tubing are sold by the foot when an offer is a Digi-Spool or its minimum is
+the length of the spool in feet. Quantity, stock and price are then per foot, even when the
+description gives the length of a whole spool.
+
+A description does not hold every rating or dimension. Check the datasheet before proposing
+a substitute, or say that it was not checked.
+
 Read notes: they say when matches were left out, how to widen a search that found nothing,
 and when a part was matched by another spelling of its number.
 
