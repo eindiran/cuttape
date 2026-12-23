@@ -1,0 +1,156 @@
+"""
+The result format DigiKey's answers are converted to.
+
+None means unknown: DigiKey left the value out or sent something unreadable. A
+stock of 0 is only what DigiKey stated.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+# DigiKey: "Keyword search data is cached and may be up to 24 hours stale."
+# https://developer.digikey.com/faq
+DIGIKEY_KEYWORD_AGE_H = 24
+
+
+@dataclass(frozen=True)
+class PriceBreak:
+    """
+    The unit price from `quantity` pieces on.
+    """
+
+    quantity: int
+    unit_price: float | None
+    currency: str | None
+
+
+@dataclass(frozen=True)
+class Offer:
+    """
+    One way to order a part. DigiKey sells each packaging under its own number.
+    """
+
+    distributor_part_number: str | None
+    packaging: str | None
+    stock: int | None
+    min_order_quantity: int | None
+    # Sold and shipped by a third party through DigiKey.
+    marketplace: bool | None
+    price_breaks: list[PriceBreak]
+
+
+@dataclass(frozen=True)
+class Part:
+    """
+    One manufacturer part.
+    """
+
+    distributor: str
+    manufacturer: str | None
+    manufacturer_part_number: str | None
+    description: str | None
+    # Over all offers.
+    stock: int | None
+    # The manufacturer's, for pieces beyond the stock.
+    lead_time_days: int | None
+    # In DigiKey's words, such as "Active" or "Obsolete".
+    lifecycle: str | None
+    product_url: str | None
+    datasheet_url: str | None
+    offers: list[Offer]
+    # ISO 8601, UTC.
+    retrieved_at: str
+    # How old DigiKey says its data can be; None when it says nothing.
+    may_be_stale_hours: int | None
+
+
+@dataclass(frozen=True)
+class Matches:
+    """
+    What DigiKey answered.
+    """
+
+    parts: list[Part]
+    # Matches at DigiKey, of which `parts` can be the first few.
+    total_matches: int | None
+    retrieved_at: str
+    # What the user should know about how the answer came about.
+    notes: list[str]
+
+
+def timestamp(now: float) -> str:
+    """
+    A Unix time as ISO 8601 in UTC, to the second.
+    """
+    return datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def text(value: Any) -> str | None:
+    """
+    A non-blank string, or None.
+    """
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def url(value: Any) -> str | None:
+    """
+    A web address, with the scheme DigiKey leaves out of some datasheet links added.
+    """
+    address = text(value)
+    if address and address.startswith("//"):
+        address = f"https:{address}"
+    return address if address and address.startswith(("https://", "http://")) else None
+
+
+def count(value: Any) -> int | None:
+    """
+    A whole number of 0 or more, from a number or a string such as "12".
+    """
+    if isinstance(value, str) and re.fullmatch(r"\d+", value.strip(), re.ASCII):
+        return int(value)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def positive(value: Any) -> int | None:
+    """
+    `count` for quantities where 0 has no meaning.
+    """
+    return count(value) or None
+
+
+def price(value: Any) -> float | None:
+    """
+    A price above 0. A 0 stands for a price that is not stated.
+    """
+    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    return None
+
+
+def mapping(value: Any) -> dict[str, Any]:
+    """
+    A JSON object, or an empty one.
+    """
+    return value if isinstance(value, dict) else {}
+
+
+def mappings(value: Any) -> list[dict[str, Any]]:
+    """
+    The objects in a JSON array, or an empty list.
+    """
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def same_number(a: str | None, b: str) -> bool:
+    """
+    Whether two part numbers are equal, ignoring case.
+    """
+    return a is not None and a.casefold() == b.strip().casefold()

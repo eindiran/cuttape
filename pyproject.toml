@@ -1,0 +1,76 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cuttape"
+version = "0.1.0"
+description = "Read-only part lookup at DigiKey, as a CLI and an MCP server"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+# The MCP server, `cuttape mcp`.
+mcp = [
+    "mcp>=2.3",
+]
+dev = [
+    "mcp>=2.3",
+    "pre-commit>=4",
+    "pytest>=8",
+    "ruff>=0.17",
+    "ty>=0.0.89",
+]
+
+[project.scripts]
+cuttape = "cuttape.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cuttape"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# tests/fakes.py is imported by the test modules.
+pythonpath = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+target-version = "py312"
+
+[tool.ruff.lint]
+# Enable pycodestyle (`E`, `W`), Pyflakes (`F`), flake8-bugbear (`B`),
+# pydocstyle (`D`), Ruff (`RUF`), pyupgrade (`UP`), flake8-async (`ASYNC`),
+# PyLint (`PL`), flake8-annotation (`ANN`), Pandas-specific (`PD`),
+# Numpy (`NPY`), type hint (`TC`), isort (`I`), pep8-naming (`N`),
+# flake8-comprehensions (`C4`), and flake8-simplify (`SIM`) codes.
+select = ["E", "W", "F", "B", "D", "RUF", "UP", "ASYNC", "PL", "ANN", "PD", "NPY", "TC", "I", "N", "C4", "SIM"]
+ignore = [
+    "ANN002", # missing-type-args
+    "ANN003", # missing-type-kwargs
+    "ANN401", # any-type
+    "D200",  # fits-on-one-line
+    "D203",  # one-blank-line-before-class
+    "D204",  # one-blank-line-after-class
+    "D205",  # blank-line-after-summary
+    "D206",  # indent-with-spaces
+    "D212",  # multi-line-summary-first-line
+    "D400",  # ends-in-period
+    "D401",  # non-imperative-mood
+    "D415",  # ends-in-punctuation
+    "D404",  # docstring-starts-with-this
+    "E741",  # ambiguous-variable-name
+    "D105",  # undocumented-magic-method
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests: no docstrings per test, magic numbers are the expected values.
+"tests/**" = ["D", "PLR2004", "ANN201"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["cuttape"]
+
+[tool.ty.environment]
+extra-paths = ["tests"]

@@ -1,0 +1,199 @@
+"""
+DigiKey: token handling, exact lookup, conversion of its answers.
+"""
+
+import dataclasses
+import json
+import stat
+import urllib.parse
+from collections.abc import Callable
+
+import pytest
+
+from cuttape.config import Config, DigiKeySettings
+from cuttape.digikey import DigiKey
+from cuttape.errors import Code, DistributorError
+from fakes import (
+    ACCOUNT_ID,
+    CLIENT_ID,
+    CLIENT_SECRET,
+    DK_DETAILS_PATH,
+    DK_KEYWORD_PATH,
+    TOKEN_PATH,
+    Clock,
+    FakeWeb,
+    dk_details,
+    dk_error,
+    dk_keyword,
+    dk_product,
+    token,
+)
+
+Build = Callable[[Config], DigiKey]
+
+
+def test_token_request_and_product_headers(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    digikey.part("REG1117-33")
+    asked, details = web.requests
+    assert asked.method == "POST"
+    assert urllib.parse.parse_qs((asked.body or b"").decode()) == {
+        "client_id": [CLIENT_ID],
+        "client_secret": [CLIENT_SECRET],
+        "grant_type": ["client_credentials"],
+    }
+    assert details.method == "GET"
+    assert details.headers["Authorization"] == "Bearer token-1"
+    assert details.headers["X-DIGIKEY-Client-Id"] == CLIENT_ID
+    assert details.headers["X-DIGIKEY-Account-Id"] == ACCOUNT_ID
+    assert details.headers["X-DIGIKEY-Locale-Currency"] == "USD"
+
+
+def test_token_is_shared_by_later_runs_and_private(
+    web: FakeWeb, build: Build, config: Config
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    build(config).part("REG1117-33")
+    build(config).part("REG1117-33")
+    assert len(web.sent_to(TOKEN_PATH)) == 1
+    mode = (config.state_dir / "digikey_token.json").stat().st_mode
+    assert stat.S_IMODE(mode) == 0o600
+
+
+@pytest.mark.parametrize(("elapsed", "tokens"), [(530, 1), (545, 2)])
+def test_token_is_renewed_before_it_expires(
+    web: FakeWeb, digikey: DigiKey, clock: Clock, elapsed: int, tokens: int
+) -> None:
+    web.on(TOKEN_PATH, token("token-1", 599), token("token-2", 599))
+    web.on(DK_DETAILS_PATH, dk_details())
+    digikey.part("REG1117-33")
+    clock.time += elapsed
+    digikey.part("REG1117-33")
+    assert len(web.sent_to(TOKEN_PATH)) == tokens
+    assert web.requests[-1].headers["Authorization"] == f"Bearer token-{tokens}"
+
+
+def test_another_client_id_gets_its_own_token(web: FakeWeb, build: Build, config: Config) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    build(config).part("REG1117-33")
+    other = dataclasses.replace(config, environ={"CUTTAPE_DIGIKEY_CLIENT_ID": "other"})
+    build(other).part("REG1117-33")
+    assert len(web.sent_to(TOKEN_PATH)) == 2
+
+
+def test_401_renews_the_token_and_retries_once(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(TOKEN_PATH, token("token-1"), token("token-2"))
+    web.on(DK_DETAILS_PATH, dk_error(401, "Bearer token expired"), dk_details())
+    assert len(digikey.part("REG1117-33").parts) == 1
+    sent = [r.headers["Authorization"] for r in web.sent_to(DK_DETAILS_PATH)]
+    assert sent == ["Bearer token-1", "Bearer token-2"]
+
+
+def test_second_401_is_an_auth_failure(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(TOKEN_PATH, token("token-1"), token("token-2"))
+    web.on(DK_DETAILS_PATH, dk_error(401, "not subscribed"))
+    with pytest.raises(DistributorError) as failure:
+        digikey.part("REG1117-33")
+    assert failure.value.code is Code.AUTH
+    assert len(web.sent_to(DK_DETAILS_PATH)) == 2
+
+
+def test_refused_credentials_are_not_retried(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(TOKEN_PATH, dk_error(401, "Invalid client"))
+    with pytest.raises(DistributorError, match="client ID and secret") as failure:
+        digikey.part("REG1117-33")
+    assert failure.value.code is Code.AUTH
+    assert len(web.requests) == 1
+
+
+def test_details_are_converted(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    (part,) = digikey.part("reg1117-33").parts
+    assert part.stock == 12321
+    assert part.lead_time_days == 84
+    assert part.lifecycle == "Active"
+    assert part.datasheet_url == "https://example.com/reg1117.pdf"
+    assert part.retrieved_at == "2027-01-15T08:00:00Z"
+    assert part.may_be_stale_hours is None
+    cut_tape = part.offers[1]
+    assert cut_tape.distributor_part_number == "497-1-1-ND"
+    assert (cut_tape.stock, cut_tape.min_order_quantity) == (7321, 1)
+    assert [(b.quantity, b.unit_price, b.currency) for b in cut_tape.price_breaks] == [
+        (1, 0.55, "USD"),
+        (10, 0.482, "USD"),
+    ]
+
+
+def test_missing_values_are_unknown(web: FakeWeb, digikey: DigiKey) -> None:
+    bare = {
+        "ManufacturerProductNumber": "REG1117-33",
+        "ProductVariations": [
+            {"StandardPricing": [{"BreakQuantity": 1, "UnitPrice": 0}], "MinimumOrderQuantity": 0}
+        ],
+    }
+    web.on(DK_DETAILS_PATH, dk_details(bare))
+    (part,) = digikey.part("REG1117-33").parts
+    assert part.stock is None
+    assert part.lead_time_days is None
+    assert part.lifecycle is None
+    (offer,) = part.offers
+    assert offer.stock is None
+    assert offer.min_order_quantity is None
+    assert offer.price_breaks[0].unit_price is None
+
+
+def test_stated_zero_stock_stays_zero(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(QuantityAvailable=0)))
+    assert digikey.part("REG1117-33").parts[0].stock == 0
+
+
+def test_part_falls_back_to_exact_keyword_matches(web: FakeWeb, digikey: DigiKey) -> None:
+    other_maker = dk_product(Manufacturer={"Name": "Other"}, ProductUrl="https://x.example/2")
+    near = dk_product(ManufacturerProductNumber="REG1117-33A", ProductVariations=[])
+    web.on(DK_DETAILS_PATH, dk_error(404, "Duplicate Products found for reg1117-33."))
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), near, exact=(dk_product(), other_maker)))
+    matches = digikey.part("REG1117-33")
+    assert [p.manufacturer for p in matches.parts] == ["Example Semi", "Other"]
+    assert matches.parts[0].may_be_stale_hours == 24
+
+
+def test_details_of_another_part_are_not_returned(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(ManufacturerProductNumber="REG1117-50")))
+    web.on(DK_KEYWORD_PATH, dk_keyword())
+    assert digikey.part("REG1117-33").parts == []
+
+
+def test_refused_details_without_account_id_use_keyword_search(
+    web: FakeWeb, build: Build, config: Config
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_error(400, "Account ID is missing"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product()))
+    without = dataclasses.replace(config, digikey=DigiKeySettings())
+    matches = build(without).part("REG1117-33")
+    assert len(matches.parts) == 1
+    assert "account_id" in matches.notes[0]
+    with pytest.raises(DistributorError) as failure:
+        build(config).part("REG1117-33")
+    assert failure.value.code is Code.REJECTED
+
+
+def test_search_request_and_order(web: FakeWeb, digikey: DigiKey) -> None:
+    exact = dk_product(ManufacturerProductNumber="EXACT")
+    sold_out = dk_product(ManufacturerProductNumber="GONE", QuantityAvailable=0)
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), exact=(exact, sold_out)))
+    matches = digikey.search("3.3V regulator", 2, in_stock=True)
+    assert json.loads(web.requests[-1].body or b"") == {
+        "Keywords": "3.3V regulator",
+        "Limit": 2,
+        "Offset": 0,
+        "FilterOptionsRequest": {"SearchOptions": ["InStock"]},
+    }
+    assert [p.manufacturer_part_number for p in matches.parts] == ["EXACT", "REG1117-33"]
+    assert matches.total_matches == 6463
+
+
+def test_answer_without_products_is_a_failure(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_KEYWORD_PATH, dk_error(200, "surprise"))
+    with pytest.raises(DistributorError) as failure:
+        digikey.search("x", 1, in_stock=False)
+    assert failure.value.code is Code.BAD_RESPONSE

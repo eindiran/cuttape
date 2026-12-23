@@ -1,0 +1,301 @@
+"""
+DigiKey's Product Information API V4.
+
+https://developer.digikey.com/products/product-information-v4/productsearch
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+import urllib.parse
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any
+
+from cuttape import model
+from cuttape.errors import Code, DistributorError
+from cuttape.state import Limits, read_private_json, write_private_json
+from cuttape.transport import Endpoint
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from cuttape.config import Config
+    from cuttape.transport import Response, Transport
+
+NAME = "digikey"
+# https://developer.digikey.com/documentation, "Rate Limits"
+LIMITS = Limits(per_minute=120, per_day=1000)
+_MAX_KEYWORD_CHARS = 250
+# A token is renewed this long before it expires (seconds). They last about 10 minutes.
+_RENEW_EARLY_S = 60.0
+
+
+def _message(response: Response) -> str:
+    """
+    What an error answer says, with its status.
+    """
+    document = model.mapping(response.json())
+    said = [
+        document.get(key)
+        for key in ("ErrorMessage", "ErrorDetails", "title", "detail", "error_description")
+    ]
+    parts = dict.fromkeys(s for s in map(model.text, said) if s)
+    return ": ".join([f"HTTP {response.status}", *parts])
+
+
+def classify(response: Response, retry_after_s: float | None) -> DistributorError | None:
+    """
+    The failure an answer of the product API reports.
+    """
+    status, message = response.status, _message(response)
+    if status == HTTPStatus.TOO_MANY_REQUESTS:
+        # The body of an exhausted quota says "Daily Ratelimit exceeded", that of an
+        # exceeded minute "BurstLimit exceeded".
+        code = Code.DAILY_QUOTA if "daily" in message.lower() else Code.RATE_LIMITED
+        return DistributorError(code, message, retry_after_s)
+    codes = {
+        HTTPStatus.BAD_REQUEST: Code.REJECTED,
+        HTTPStatus.UNAUTHORIZED: Code.AUTH,
+        HTTPStatus.FORBIDDEN: Code.FORBIDDEN,
+        HTTPStatus.NOT_FOUND: Code.NOT_FOUND,
+    }
+    code = codes.get(HTTPStatus(status)) if status in codes else None
+    return DistributorError(code, message, retry_after_s) if code else None
+
+
+def _classify_token(response: Response, retry_after_s: float | None) -> DistributorError | None:
+    if response.status == HTTPStatus.TOO_MANY_REQUESTS:
+        return DistributorError(Code.RATE_LIMITED, _message(response), retry_after_s)
+    if HTTPStatus.BAD_REQUEST <= response.status < HTTPStatus.INTERNAL_SERVER_ERROR:
+        return DistributorError(
+            Code.AUTH, f"DigiKey refused the client ID and secret: {_message(response)}"
+        )
+    return None
+
+
+class DigiKey:
+    """
+    Looks parts up at DigiKey. Safe to use from several threads.
+    """
+
+    name = NAME
+
+    def __init__(
+        self, config: Config, transport: Transport, now: Callable[[], float] = time.time
+    ) -> None:
+        """
+        `now` is the clock, in Unix time.
+        """
+        self._config = config
+        self._transport = transport
+        self._now = now
+        self._token_file = config.state_dir / "digikey_token.json"
+        self._token_lock = threading.Lock()
+
+    def search(self, keywords: str, limit: int, *, in_stock: bool) -> model.Matches:
+        """
+        The first `limit` keyword matches, exact part number matches before the others.
+        """
+        if len(keywords) > _MAX_KEYWORD_CHARS:
+            raise DistributorError(
+                Code.INVALID_QUERY, f"DigiKey takes at most {_MAX_KEYWORD_CHARS} characters"
+            )
+        request: dict[str, Any] = {"Keywords": keywords, "Limit": limit, "Offset": 0}
+        if in_stock:
+            request["FilterOptionsRequest"] = {"SearchOptions": ["InStock"]}
+        answer = self._call(Endpoint.DIGIKEY_KEYWORD, body=json.dumps(request).encode())
+        if not isinstance(answer.get("Products"), list):
+            raise DistributorError(Code.BAD_RESPONSE, "DigiKey's answer has no product list")
+        retrieved_at = model.timestamp(self._now())
+        currency = _currency(answer)
+        products = [
+            *model.mappings(answer.get("ExactMatches")),
+            *model.mappings(answer["Products"]),
+        ]
+        parts = {
+            (p.manufacturer, p.manufacturer_part_number, p.product_url): p
+            for p in (
+                _part(product, currency, retrieved_at, model.DIGIKEY_KEYWORD_AGE_H)
+                for product in products
+            )
+        }
+        found = list(parts.values())
+        if in_stock:
+            # The filter is not documented to cover ExactMatches.
+            found = [p for p in found if p.stock != 0]
+        total = model.count(answer.get("ProductsCount"))
+        return model.Matches(found[:limit], total, retrieved_at, [])
+
+    def part(self, number: str) -> model.Matches:
+        """
+        The parts whose manufacturer or DigiKey number is `number`.
+
+        Product details are current but name one product. When they have no exact match,
+        or are refused for want of an account ID, the keyword search is used instead.
+        """
+        note = None
+        try:
+            answer = self._call(Endpoint.DIGIKEY_DETAILS, number=number)
+        except DistributorError as e:
+            no_account = self._config.digikey.account_id is None
+            if e.code is not Code.NOT_FOUND:
+                if not (no_account and e.code in {Code.REJECTED, Code.AUTH}):
+                    raise
+                note = (
+                    f"DigiKey refused product details ({e.message}), so this is keyword search "
+                    "data. DigiKey documents account_id in config.toml as required for them."
+                )
+        else:
+            product = answer.get("Product")
+            if not isinstance(product, dict):
+                raise DistributorError(Code.BAD_RESPONSE, "DigiKey's answer has no product")
+            retrieved_at = model.timestamp(self._now())
+            found = _part(product, _currency(answer), retrieved_at, None)
+            if _is_numbered(found, number):
+                return model.Matches([found], 1, retrieved_at, [])
+        matches = self.search(number, 50, in_stock=False)
+        exact = [p for p in matches.parts if _is_numbered(p, number)]
+        return model.Matches(exact, len(exact), matches.retrieved_at, [note] if note else [])
+
+    def _call(
+        self, endpoint: Endpoint, *, number: str | None = None, body: bytes | None = None
+    ) -> dict[str, Any]:
+        """
+        Call the product API, once more with a new token when the first is refused.
+        """
+        token = self._token()
+        try:
+            return self._authorized(endpoint, token, number, body)
+        except DistributorError as e:
+            if e.code is not Code.AUTH:
+                raise
+        return self._authorized(endpoint, self._token(refused=token), number, body)
+
+    def _authorized(
+        self, endpoint: Endpoint, token: str, number: str | None, body: bytes | None
+    ) -> dict[str, Any]:
+        settings = self._config.digikey
+        client_id = self._config.credential("digikey_client_id")
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "X-DIGIKEY-Client-Id": client_id,
+            "X-DIGIKEY-Locale-Site": settings.site,
+            "X-DIGIKEY-Locale-Language": settings.language,
+            "X-DIGIKEY-Locale-Currency": settings.currency,
+        }
+        if settings.account_id:
+            headers["X-DIGIKEY-Account-Id"] = settings.account_id
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        return self._transport.call(
+            endpoint,
+            classify,
+            secrets=(*self._secrets(), token),
+            number=number,
+            headers=headers,
+            body=body,
+        )
+
+    def _secrets(self) -> Sequence[str]:
+        return (
+            self._config.credential("digikey_client_id"),
+            self._config.credential("digikey_client_secret"),
+            self._config.digikey.account_id or "",
+        )
+
+    def _token(self, refused: str | None = None) -> str:
+        """
+        The cached access token, or a new one when it is missing, about to expire, issued
+        to another client ID, or equal to `refused`.
+        """
+        client_id, client_secret, _ = self._secrets()
+        owner = hashlib.sha256(client_id.encode()).hexdigest()
+        with self._token_lock:
+            cached = read_private_json(self._token_file)
+            token, expires_at = cached.get("token"), cached.get("expires_at")
+            if (
+                isinstance(token, str)
+                and isinstance(expires_at, int | float)
+                and cached.get("client") == owner
+                and self._now() < expires_at - _RENEW_EARLY_S
+                and token != refused
+            ):
+                return token
+            form = {
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "grant_type": "client_credentials",
+            }
+            requested_at = self._now()
+            answer = self._transport.call(
+                Endpoint.DIGIKEY_TOKEN,
+                _classify_token,
+                secrets=self._secrets(),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                body=urllib.parse.urlencode(form).encode(),
+            )
+            token, lifetime = answer.get("access_token"), model.count(answer.get("expires_in"))
+            if not isinstance(token, str) or not token or lifetime is None:
+                raise DistributorError(Code.BAD_RESPONSE, "DigiKey's token answer has no token")
+            write_private_json(
+                self._token_file,
+                {"token": token, "expires_at": requested_at + lifetime, "client": owner},
+            )
+            return token
+
+
+def _currency(answer: dict[str, Any]) -> str | None:
+    return model.text(model.mapping(answer.get("SearchLocaleUsed")).get("Currency"))
+
+
+def _is_numbered(part: model.Part, number: str) -> bool:
+    return model.same_number(part.manufacturer_part_number, number) or any(
+        model.same_number(offer.distributor_part_number, number) for offer in part.offers
+    )
+
+
+def _lifecycle(product: dict[str, Any]) -> str | None:
+    if status := model.text(model.mapping(product.get("ProductStatus")).get("Status")):
+        return status
+    if product.get("Discontinued") is True:
+        return "Discontinued"
+    return "End of life" if product.get("EndOfLife") is True else None
+
+
+def _offer(variation: dict[str, Any], currency: str | None) -> model.Offer:
+    marketplace = variation.get("MarketPlace")
+    return model.Offer(
+        distributor_part_number=model.text(variation.get("DigiKeyProductNumber")),
+        packaging=model.text(model.mapping(variation.get("PackageType")).get("Name")),
+        stock=model.count(variation.get("QuantityAvailableforPackageType")),
+        min_order_quantity=model.positive(variation.get("MinimumOrderQuantity")),
+        marketplace=marketplace if isinstance(marketplace, bool) else None,
+        price_breaks=[
+            model.PriceBreak(quantity, model.price(entry.get("UnitPrice")), currency)
+            for entry in model.mappings(variation.get("StandardPricing"))
+            if (quantity := model.positive(entry.get("BreakQuantity")))
+        ],
+    )
+
+
+def _part(
+    product: dict[str, Any], currency: str | None, retrieved_at: str, stale_hours: int | None
+) -> model.Part:
+    weeks = model.count(product.get("ManufacturerLeadWeeks"))
+    return model.Part(
+        distributor=NAME,
+        manufacturer=model.text(model.mapping(product.get("Manufacturer")).get("Name")),
+        manufacturer_part_number=model.text(product.get("ManufacturerProductNumber")),
+        description=model.text(model.mapping(product.get("Description")).get("ProductDescription")),
+        stock=model.count(product.get("QuantityAvailable")),
+        lead_time_days=None if weeks is None else weeks * 7,
+        lifecycle=_lifecycle(product),
+        product_url=model.url(product.get("ProductUrl")),
+        datasheet_url=model.url(product.get("DatasheetUrl")),
+        offers=[_offer(v, currency) for v in model.mappings(product.get("ProductVariations"))],
+        retrieved_at=retrieved_at,
+        may_be_stale_hours=stale_hours,
+    )

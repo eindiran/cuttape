@@ -1,0 +1,69 @@
+"""
+MCP server for AI agents (`cuttape mcp`): the lookups of the CLI as two read-only tools.
+"""
+
+from __future__ import annotations
+
+from importlib.metadata import version
+from typing import TYPE_CHECKING, Annotated, Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+from pydantic import Field
+
+from cuttape import lookup
+
+if TYPE_CHECKING:
+    from cuttape.digikey import DigiKey
+
+_INSTRUCTIONS = """\
+Looks up electronic and mechanical parts at DigiKey: stock, prices, minimum quantities,
+lead time, lifecycle, product page and datasheet. Nothing can be ordered or changed.
+
+Use get_part for a known part number and search_parts otherwise. status is found, no_match
+or failed. A failed lookup has an error with a code and a message: tell the user, since it
+does not mean that DigiKey does not sell the part.
+
+null means unknown. Do not report it as zero, out of stock or in stock. may_be_stale_hours
+says how old the data can be: check stock that matters with get_part and the DigiKey
+number. When passing data on, name DigiKey as its source and give its retrieved_at.
+
+DigiKey allows 1000 calls a day, so do not look up long lists unasked. After the error
+daily_quota do not try again before retry_after_s.
+"""
+_READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+
+
+def build(digikey: DigiKey) -> MCPServer:
+    """
+    The server over a DigiKey client; the CLI runs it on stdio.
+    """
+    server = MCPServer("cuttape", version=version("cuttape"), instructions=_INSTRUCTIONS)
+
+    def search_parts(
+        keywords: Annotated[str, Field(description="What to search for.", pattern=r"\S")],
+        limit: Annotated[
+            int, Field(description="Most parts to return.", ge=1, le=lookup.MAX_LIMIT)
+        ] = lookup.DEFAULT_LIMIT,
+        in_stock: Annotated[bool, Field(description="Only parts in stock.")] = False,
+    ) -> dict[str, Any]:
+        """
+        Search parts by keywords, such as a value, a package or part of a part number.
+        """
+        return lookup.search(digikey, keywords.strip(), limit, in_stock=in_stock)
+
+    def get_part(
+        part_number: Annotated[
+            str,
+            Field(description="The whole manufacturer or DigiKey number.", pattern=r"\S"),
+        ],
+    ) -> dict[str, Any]:
+        """
+        Look up one exact part number. Several parts come back when several manufacturers
+        use it.
+        """
+        return lookup.part(digikey, part_number.strip())
+
+    server.add_tool(search_parts, annotations=_READ)
+    server.add_tool(get_part, annotations=_READ)
+    return server
