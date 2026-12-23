@@ -158,6 +158,8 @@ def literal_key(number: str) -> str:
 def loose_key(number: str) -> str:
     """
     What two spellings share when they also differ in punctuation, such as "AC-C13 NA" and
-    "AC-C13-NA". Different parts can share it too: "DS1307" and "DS1307+".
+    "AC-C13-NA". Different parts can share it too: "DS1307" and "DS1307+". A point between
+    digits is kept, since "10.0K" and "100K" are different values.
     """
-    return "".join(c for c in unicodedata.normalize("NFKC", number).casefold() if c.isalnum())
+    folded = unicodedata.normalize("NFKC", number).casefold()
+    return re.sub(r"(?<!\d)\.|\.(?!\d)|[^\w.]|_", "", folded)

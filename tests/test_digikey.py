@@ -7,6 +7,7 @@ import json
 import stat
 import urllib.parse
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -195,10 +196,17 @@ def test_lead_time_of_zero_weeks_is_unknown(web: FakeWeb, digikey: DigiKey) -> N
 
 
 @pytest.mark.parametrize(
-    "asked", ["AC-C13-NA", "ac c13 na", "AC\u2011C13 NA", "T1249-C13-NA", "OLD/77"]
+    ("asked", "note"),
+    [
+        ("AC-C13-NA", 'Found "AC-C13 NA"'),
+        ("ac c13 na", 'Found "AC-C13 NA"'),
+        ("AC\u2011C13 NA", 'Found "AC-C13 NA"'),
+        ("T1249 C13 NA ND", 'Found "T1249-C13-NA-ND"'),
+        ("t1249-c13-na", "alternate number"),
+    ],
 )
 def test_other_spellings_and_alternate_numbers_are_found_with_a_note(
-    web: FakeWeb, digikey: DigiKey, asked: str
+    web: FakeWeb, digikey: DigiKey, asked: str, note: str
 ) -> None:
     cord = dk_product(
         ManufacturerProductNumber="AC-C13 NA",
@@ -210,6 +218,7 @@ def test_other_spellings_and_alternate_numbers_are_found_with_a_note(
     matches = digikey.part(asked)
     assert [p.manufacturer_part_number for p in matches.parts] == ["AC-C13 NA"]
     assert asked in matches.notes[0]
+    assert note in matches.notes[0]
     assert matches.may_be_stale_hours == 24
 
 
@@ -219,6 +228,31 @@ def test_details_for_another_spelling_are_kept(web: FakeWeb, digikey: DigiKey) -
     assert len(matches.parts) == 1
     assert matches.notes
     assert web.sent_to(DK_KEYWORD_PATH) == []
+
+
+def test_a_part_of_another_value_is_not_returned(web: FakeWeb, digikey: DigiKey) -> None:
+    def resistor(value: str, alternate: str) -> dict[str, Any]:
+        return dk_product(
+            ManufacturerProductNumber=f"RC0402FR-07{value}L",
+            ProductUrl=f"https://x.example/{value}",
+            ProductVariations=[dk_offer(f"{alternate}-ND", 5)],
+            OtherNames=[alternate],
+        )
+
+    ten = resistor("10K", "311-10.0KLRCT")
+    others = [resistor("100K", "311-100KLRCT"), resistor("1K", "311-1.00KLRCT")]
+    web.on(DK_DETAILS_PATH, dk_error(404, "Requested Product Not Found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(*others, ten))
+    for asked in ("311-10.0KLRCT", "311 10.0KLRCT ND"):
+        parts = digikey.part(asked).parts
+        assert [p.manufacturer_part_number for p in parts] == ["RC0402FR-0710KL"]
+
+
+def test_an_alternate_number_is_not_matched_loosely(web: FakeWeb, digikey: DigiKey) -> None:
+    contact = dk_product(ManufacturerProductNumber="66103-2", OtherNames=["103-2"])
+    web.on(DK_DETAILS_PATH, dk_error(404, "Requested Product Not Found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(contact))
+    assert digikey.part("10-32").parts == []
 
 
 def test_a_literal_match_hides_other_spellings(web: FakeWeb, digikey: DigiKey) -> None:

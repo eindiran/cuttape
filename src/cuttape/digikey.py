@@ -208,23 +208,27 @@ class DigiKey:
         stale_hours: int | None,
     ) -> model.Matches | None:
         """
-        The products numbered `number`, or else those that have it as an alternate number
-        or with other punctuation, with a note that says so. None without either.
+        The products numbered `number`. Without one, those that have it as an alternate
+        number, and without those the ones whose own number differs only in punctuation.
+        `notes` says when a match is not literal. None without any.
+
+        Alternate numbers are compared literally: they are many, and one of an unrelated part
+        can equal `number` once the punctuation is gone.
         """
-        notes = []
         literal, loose = model.literal_key(number), model.loose_key(number)
+        notes = []
         found = [p for p in products if literal in map(model.literal_key, _numbers(p))]
+        if not found:
+            found = [p for p in products if literal in map(model.literal_key, _other_names(p))]
+            notes = [f'DigiKey lists "{number}" as an alternate number of what was found.']
         if not found and loose:
-            found = [
-                p
-                for p in products
-                if loose in map(model.loose_key, [*_numbers(p), *_other_names(p)])
+            close = [(p, n) for p in products for n in _numbers(p) if model.loose_key(n) == loose]
+            found = [p for p in products if any(p is q for q, _ in close)]
+            names = ", ".join(dict.fromkeys(f'"{n}"' for _, n in close))
+            notes = [
+                f'No part is numbered "{number}". Found {names}, which differs in punctuation: '
+                "check that it is the part you mean."
             ]
-            notes.append(
-                f'No part is numbered "{number}" exactly. DigiKey has these under that number '
-                "with other punctuation or as an alternate number: check that it is the part "
-                "you mean."
-            )
         if not found:
             return None
         return model.Matches(
