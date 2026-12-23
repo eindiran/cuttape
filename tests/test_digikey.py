@@ -310,11 +310,16 @@ def test_empty_search_says_what_to_try(web: FakeWeb, digikey: DigiKey) -> None:
     assert "fewer words" in matches.notes[0]
 
 
-def test_sold_out_matches_get_no_advice_on_words(web: FakeWeb, digikey: DigiKey) -> None:
+def test_empty_in_stock_search_suggests_dropping_the_filter(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
+    (note,) = digikey.search("TPHR6503PL1,LQ", 5, in_stock=True).notes
+    assert "without the in-stock filter" in note
+    assert "fewer words" not in note
     sold_out = without(dk_product(ProductVariations=[dk_offer("1-ND", 0)]), "QuantityAvailable")
     web.on(DK_KEYWORD_PATH, dk_keyword(sold_out, total=1))
     matches = digikey.search("REG1117-33", 5, in_stock=True)
-    assert (matches.parts, matches.notes) == ([], [])
+    assert matches.parts == []
+    assert "sold out" in matches.notes[0]
 
 
 def test_search_notes_do_not_appear_in_a_part_lookup(web: FakeWeb, digikey: DigiKey) -> None:
