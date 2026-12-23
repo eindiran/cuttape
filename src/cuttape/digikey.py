@@ -32,6 +32,10 @@ LIMITS = Limits(per_minute=120, per_day=1000)
 _MAX_KEYWORD_CHARS = 250
 # A token is renewed this long before it expires (seconds). They last about 10 minutes.
 _RENEW_EARLY_S = 60.0
+_NO_MATCH_NOTE = (
+    "DigiKey matches only parts that fit every word. Use fewer words, or write sizes and values "
+    "the way DigiKey does: M3X0.5, 0.1uF, 10 kOhms."
+)
 
 
 def _message(response: Response) -> str:
@@ -106,13 +110,25 @@ class DigiKey:
             # The filter is not documented to cover ExactMatches.
             found = [p for p in found if p.stock != 0]
         total = model.count(answer.get("ProductsCount"))
+        if total is None and not products:
+            # DigiKey leaves the count out when nothing matches.
+            total = 0
+        shown = found[:limit]
+        notes = []
+        if not products:
+            notes.append(_NO_MATCH_NOTE)
+        elif shown and (len(found) > limit or (total or 0) > len(products)):
+            notes.append(
+                f"Only {len(shown)} of {total or 'more'} matches are shown. Add words to narrow "
+                "the search."
+            )
         return model.Matches(
             total_matches=total,
             retrieved_at=retrieved_at,
             may_be_stale_hours=model.DIGIKEY_KEYWORD_AGE_H,
             currency=_currency(answer),
-            notes=[],
-            parts=found[:limit],
+            notes=notes,
+            parts=shown,
         )
 
     def _keyword(

@@ -18,24 +18,28 @@ if TYPE_CHECKING:
     from cuttape.digikey import DigiKey
 
 _INSTRUCTIONS = """\
-Looks up electronic and mechanical parts at DigiKey: stock, prices, minimum quantities,
-lead time, lifecycle, product page and datasheet. Nothing can be ordered or changed.
+Looks up electronic and mechanical parts at DigiKey. Nothing can be ordered or changed.
 
 Use get_part for a known part number and search_parts otherwise. status is found, no_match
-or failed. A failed lookup has an error with a code and a message: tell the user, since it
-does not mean that DigiKey does not sell the part.
+or failed. A failed lookup has an error: tell the user, since it does not mean that DigiKey
+does not sell the part.
 
-An order is filled from one offer: compare the quantity needed with that offer's stock and
-min_order_quantity. price_breaks lists pairs of a quantity and the unit price from that
-quantity on, in the result's currency. notes says when a part was matched by another spelling
-of its number.
+null means unknown: do not report it as zero, out of stock or in stock. may_be_stale_hours
+says how old the data can be: check stock that matters with get_part and the DigiKey number.
 
-null means unknown. Do not report it as zero, out of stock or in stock. may_be_stale_hours
-says how old the data can be: check stock that matters with get_part and the DigiKey
-number. When passing data on, name DigiKey as its source and give its retrieved_at.
+An order is filled from one offer. To price a quantity, take an offer whose stock and
+min_order_quantity allow it. price_breaks lists [quantity, unit price] pairs in the result's
+currency: use the last one whose quantity is not above the one needed. Offers of one part can
+share the same stock, so do not add it up. A reel often has a minimum of thousands: take Cut
+Tape for small quantities. marketplace true means that a third party sells and ships the
+offer, and a separate shipping fee may apply.
 
-DigiKey allows 1000 calls a day, so do not look up long lists unasked. After the error
-daily_quota do not try again before retry_after_s.
+Read notes: they say when matches were left out, how to widen a search that found nothing,
+and when a part was matched by another spelling of its number.
+
+When passing data on, name DigiKey as its source and give its retrieved_at. DigiKey allows
+1000 calls a day, so do not look up long lists unasked. After the error daily_quota do not
+try again before retry_after_s.
 """
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 

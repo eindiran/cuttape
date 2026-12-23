@@ -289,6 +289,36 @@ def test_search_request_and_order(web: FakeWeb, digikey: DigiKey) -> None:
     assert matches.total_matches == 6463
 
 
+def test_search_says_when_matches_are_left_out(web: FakeWeb, digikey: DigiKey) -> None:
+    other = dk_product(ManufacturerProductNumber="OTHER")
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), other))
+    assert "1 of 6463" in digikey.search("x", 1, in_stock=False).notes[0]
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), other, total=2))
+    assert "1 of 2" in digikey.search("x", 1, in_stock=False).notes[0]
+    assert digikey.search("x", 2, in_stock=False).notes == []
+
+
+def test_empty_search_says_what_to_try(web: FakeWeb, digikey: DigiKey) -> None:
+    # DigiKey leaves the count out when nothing matches.
+    web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
+    matches = digikey.search("GT2 belt 400mm", 5, in_stock=False)
+    assert matches.total_matches == 0
+    assert "fewer words" in matches.notes[0]
+
+
+def test_sold_out_matches_get_no_advice_on_words(web: FakeWeb, digikey: DigiKey) -> None:
+    sold_out = without(dk_product(ProductVariations=[dk_offer("1-ND", 0)]), "QuantityAvailable")
+    web.on(DK_KEYWORD_PATH, dk_keyword(sold_out, total=1))
+    matches = digikey.search("REG1117-33", 5, in_stock=True)
+    assert (matches.parts, matches.notes) == ([], [])
+
+
+def test_search_notes_do_not_appear_in_a_part_lookup(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_error(404, "Requested Product Not Found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
+    assert digikey.part("NOSUCHPART").notes == []
+
+
 def test_answer_without_products_is_a_failure(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(DK_KEYWORD_PATH, dk_error(200, "surprise"))
     with pytest.raises(DistributorError) as failure:

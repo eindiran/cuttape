@@ -127,12 +127,14 @@ def dk_details(product: dict[str, Any] | None = None) -> Response:
     return answer({"SearchLocaleUsed": used, "Product": product or dk_product()})
 
 
-def dk_keyword(*products: dict[str, Any], exact: tuple[dict[str, Any], ...] = ()) -> Response:
+def dk_keyword(
+    *products: dict[str, Any], exact: tuple[dict[str, Any], ...] = (), total: int | None = 6463
+) -> Response:
     return answer(
         {
             "Products": list(products),
             "ExactMatches": list(exact),
-            "ProductsCount": 6463,
+            **({} if total is None else {"ProductsCount": total}),
             "SearchLocaleUsed": {"Site": "US", "Language": "en", "Currency": "USD"},
         }
     )
