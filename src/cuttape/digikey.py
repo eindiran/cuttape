@@ -34,6 +34,10 @@ _MAX_KEYWORD_CHARS = 250
 _MAX_PRODUCTS = 50
 # A token is renewed this long before it expires (seconds). They last about 10 minutes.
 _RENEW_EARLY_S = 60.0
+_NO_PART_NOTE = (
+    "DigiKey has no part with this number. Search by keywords instead (search_parts), with the "
+    "start of the number or a description."
+)
 _NO_STOCK_NOTE = (
     "Nothing in stock matches. Search again without the in-stock filter: the part may be sold out."
 )
@@ -200,7 +204,7 @@ class DigiKey:
             retrieved_at=retrieved_at,
             may_be_stale_hours=model.DIGIKEY_KEYWORD_AGE_H,
             currency=_currency(answer),
-            notes=notes,
+            notes=[*notes, _NO_PART_NOTE],
             parts=[],
         )
 

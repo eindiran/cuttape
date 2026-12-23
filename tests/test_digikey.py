@@ -361,10 +361,11 @@ def test_empty_in_stock_search_suggests_dropping_the_filter(web: FakeWeb, digike
     assert "sold out" in matches.notes[0]
 
 
-def test_search_notes_do_not_appear_in_a_part_lookup(web: FakeWeb, digikey: DigiKey) -> None:
+def test_an_unknown_part_number_suggests_a_search(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(DK_DETAILS_PATH, dk_error(404, "Requested Product Not Found"))
     web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
-    assert digikey.part("NOSUCHPART").notes == []
+    (note,) = digikey.part("NOSUCHPART").notes
+    assert "search_parts" in note
 
 
 def test_answer_without_products_is_a_failure(web: FakeWeb, digikey: DigiKey) -> None:
