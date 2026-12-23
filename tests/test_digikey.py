@@ -169,6 +169,22 @@ def test_stock_is_what_one_offer_can_supply(
     assert digikey.part("REG1117-33").parts[0].stock == stock
 
 
+@pytest.mark.parametrize(
+    ("described", "shown"),
+    [
+        ({"ProductDescription": "BALL BEARING 0.394", "DetailedDescription": "D" * 600}, "D" * 600),
+        ({"ProductDescription": "BALL BEARING", "DetailedDescription": " "}, "BALL BEARING"),
+        ({"ProductDescription": "BALL BEARING"}, "BALL BEARING"),
+        ({}, None),
+    ],
+)
+def test_description_is_the_whole_detailed_one(
+    web: FakeWeb, digikey: DigiKey, described: dict[str, str], shown: str | None
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(Description=described)))
+    assert digikey.part("REG1117-33").parts[0].description == shown
+
+
 def test_lead_time_of_zero_weeks_is_unknown(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(DK_DETAILS_PATH, dk_details(dk_product(ManufacturerLeadWeeks="0")))
     assert digikey.part("REG1117-33").parts[0].lead_time_days is None

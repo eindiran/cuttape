@@ -342,6 +342,17 @@ def _stock(product: dict[str, Any], offers: Sequence[model.Offer]) -> int | None
     return model.count(product.get("QuantityAvailable"))
 
 
+def _description(product: dict[str, Any]) -> str | None:
+    """
+    DigiKey's detailed description. It cuts the short one at 32 characters, which often
+    loses the size.
+    """
+    description = model.mapping(product.get("Description"))
+    return model.text(description.get("DetailedDescription")) or model.text(
+        description.get("ProductDescription")
+    )
+
+
 def _lifecycle(product: dict[str, Any]) -> str | None:
     if status := model.text(model.mapping(product.get("ProductStatus")).get("Status")):
         return status
@@ -373,7 +384,7 @@ def _part(product: dict[str, Any]) -> model.Part:
     return model.Part(
         manufacturer=model.text(model.mapping(product.get("Manufacturer")).get("Name")),
         manufacturer_part_number=model.text(product.get("ManufacturerProductNumber")),
-        description=model.text(model.mapping(product.get("Description")).get("ProductDescription")),
+        description=_description(product),
         stock=_stock(product, offers),
         lead_time_days=None if weeks is None else weeks * 7,
         lifecycle=_lifecycle(product),
