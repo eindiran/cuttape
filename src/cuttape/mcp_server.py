@@ -27,12 +27,14 @@ does not sell the part.
 null means unknown: do not report it as zero, out of stock or in stock. may_be_stale_hours
 says how old the data can be: check stock that matters with get_part and the DigiKey number.
 
-An order is filled from one offer. To price a quantity, take an offer whose stock and
-min_order_quantity allow it. price_breaks lists [quantity, unit price] pairs in the result's
-currency: use the last one whose quantity is not above the one needed. Offers of one part can
-share the same stock, so do not add it up. A reel often has a minimum of thousands: take Cut
-Tape for small quantities. marketplace true means that a third party sells and ships the
-offer, and a separate shipping fee may apply.
+An order is filled from one offer. A part's stock is that of its largest single offer,
+which can be a third party's or have a high minimum: look at the offers before relying on
+it. To price a quantity, take an offer whose stock and min_order_quantity allow it.
+price_breaks lists [quantity, unit price] pairs in the result's currency: use the last one
+whose quantity is not above the one needed. Offers of one part can share the same stock,
+so do not add it up. A reel often has a minimum of thousands: take Cut Tape for small
+quantities. marketplace true means that a third party sells and ships the offer, and a
+separate shipping fee may apply.
 
 Read notes: they say when matches were left out, how to widen a search that found nothing,
 and when a part was matched by another spelling of its number.
