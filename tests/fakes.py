@@ -113,6 +113,15 @@ def dk_product(**changes: Any) -> dict[str, Any]:
     }
 
 
+def dk_offer(number: str, stock: int | None, **changes: Any) -> dict[str, Any]:
+    stated = {} if stock is None else {"QuantityAvailableforPackageType": stock}
+    return {"DigiKeyProductNumber": number, **stated, **changes}
+
+
+def without(product: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {k: v for k, v in product.items() if k not in keys}
+
+
 def dk_details(product: dict[str, Any] | None = None) -> Response:
     used = {"Site": "US", "Language": "en", "Currency": "USD"}
     return answer({"SearchLocaleUsed": used, "Product": product or dk_product()})

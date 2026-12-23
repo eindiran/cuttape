@@ -5,10 +5,11 @@ MCP server for AI agents (`cuttape mcp`): the lookups of the CLI as two read-onl
 from __future__ import annotations
 
 from importlib.metadata import version
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, override
 
-from mcp.server.mcpserver import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import Field
 
 from cuttape import lookup
@@ -24,6 +25,9 @@ Use get_part for a known part number and search_parts otherwise. status is found
 or failed. A failed lookup has an error with a code and a message: tell the user, since it
 does not mean that DigiKey does not sell the part.
 
+An order is filled from one offer: compare the quantity needed with that offer's stock and
+min_order_quantity. notes says when a part was matched by another spelling of its number.
+
 null means unknown. Do not report it as zero, out of stock or in stock. may_be_stale_hours
 says how old the data can be: check stock that matters with get_part and the DigiKey
 number. When passing data on, name DigiKey as its source and give its retrieved_at.
@@ -34,11 +38,39 @@ daily_quota do not try again before retry_after_s.
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
 
+class _StrictServer(MCPServer):
+    """
+    Refuses arguments a tool does not have. The library drops them, so that a misspelled or
+    made-up option looks as if it had worked.
+    """
+
+    @override
+    async def list_tools(self) -> list[Tool]:
+        return [
+            tool.model_copy(
+                update={"input_schema": {**tool.input_schema, "additionalProperties": False}}
+            )
+            for tool in await super().list_tools()
+        ]
+
+    @override
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        for tool in await super().list_tools():
+            known = tool.input_schema.get("properties", {})
+            if tool.name == name and (unknown := [a for a in arguments if a not in known]):
+                raise ToolError(
+                    f"{name} has no argument {', '.join(unknown)}. It takes {', '.join(known)}."
+                )
+        return await super().call_tool(name, arguments, context)
+
+
 def build(digikey: DigiKey) -> MCPServer:
     """
     The server over a DigiKey client; the CLI runs it on stdio.
     """
-    server = MCPServer("cuttape", version=version("cuttape"), instructions=_INSTRUCTIONS)
+    server = _StrictServer("cuttape", version=version("cuttape"), instructions=_INSTRUCTIONS)
 
     def search_parts(
         keywords: Annotated[str, Field(description="What to search for.", pattern=r"\S")],

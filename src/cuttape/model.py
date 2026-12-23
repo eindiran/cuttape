@@ -8,6 +8,7 @@ stock of 0 is only what DigiKey stated.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -53,7 +54,7 @@ class Part:
     manufacturer: str | None
     manufacturer_part_number: str | None
     description: str | None
-    # Over all offers.
+    # The most that one offer can supply. An order is filled from one offer.
     stock: int | None
     # The manufacturer's, for pieces beyond the stock.
     lead_time_days: int | None
@@ -149,8 +150,16 @@ def mappings(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def same_number(a: str | None, b: str) -> bool:
+def literal_key(number: str) -> str:
     """
-    Whether two part numbers are equal, ignoring case.
+    What two spellings of a part number share when they differ only in case.
     """
-    return a is not None and a.casefold() == b.strip().casefold()
+    return number.strip().casefold()
+
+
+def loose_key(number: str) -> str:
+    """
+    What two spellings share when they also differ in punctuation, such as "AC-C13 NA" and
+    "AC-C13-NA". Different parts can share it too: "DS1307" and "DS1307+".
+    """
+    return "".join(c for c in unicodedata.normalize("NFKC", number).casefold() if c.isalnum())

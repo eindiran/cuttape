@@ -25,8 +25,10 @@ from fakes import (
     dk_details,
     dk_error,
     dk_keyword,
+    dk_offer,
     dk_product,
     token,
+    without,
 )
 
 Build = Callable[[Config], DigiKey]
@@ -109,7 +111,7 @@ def test_refused_credentials_are_not_retried(web: FakeWeb, digikey: DigiKey) -> 
 def test_details_are_converted(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(DK_DETAILS_PATH, dk_details())
     (part,) = digikey.part("reg1117-33").parts
-    assert part.stock == 12321
+    assert part.stock == 7321
     assert part.lead_time_days == 84
     assert part.lifecycle == "Active"
     assert part.datasheet_url == "https://example.com/reg1117.pdf"
@@ -142,9 +144,86 @@ def test_missing_values_are_unknown(web: FakeWeb, digikey: DigiKey) -> None:
     assert offer.price_breaks[0].unit_price is None
 
 
-def test_stated_zero_stock_stays_zero(web: FakeWeb, digikey: DigiKey) -> None:
-    web.on(DK_DETAILS_PATH, dk_details(dk_product(QuantityAvailable=0)))
-    assert digikey.part("REG1117-33").parts[0].stock == 0
+@pytest.mark.parametrize(
+    ("total", "offers", "stock"),
+    [
+        # DigiKey leaves the total out when a part is sold out.
+        (None, [0, 0], 0),
+        (None, [300], 300),
+        # The total can be more than the offers hold.
+        (100, [0, 20], 20),
+        (500, [500, 500], 500),
+        (100, [], 100),
+        (100, [0, None], 100),
+        (None, [0, None], None),
+        (None, [], None),
+    ],
+)
+def test_stock_is_what_one_offer_can_supply(
+    web: FakeWeb, digikey: DigiKey, total: int | None, offers: list[int | None], stock: int | None
+) -> None:
+    product = dk_product(ProductVariations=[dk_offer(f"{i}-ND", s) for i, s in enumerate(offers)])
+    product = without(product, "QuantityAvailable")
+    if total is not None:
+        product["QuantityAvailable"] = total
+    web.on(DK_DETAILS_PATH, dk_details(product))
+    assert digikey.part("REG1117-33").parts[0].stock == stock
+
+
+def test_lead_time_of_zero_weeks_is_unknown(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(ManufacturerLeadWeeks="0")))
+    assert digikey.part("REG1117-33").parts[0].lead_time_days is None
+
+
+@pytest.mark.parametrize(
+    "asked", ["AC-C13-NA", "ac c13 na", "AC\u2011C13 NA", "T1249-C13-NA", "OLD/77"]
+)
+def test_other_spellings_and_alternate_numbers_are_found_with_a_note(
+    web: FakeWeb, digikey: DigiKey, asked: str
+) -> None:
+    cord = dk_product(
+        ManufacturerProductNumber="AC-C13 NA",
+        ProductVariations=[dk_offer("T1249-C13-NA-ND", 5)],
+        OtherNames=["T1249-C13-NA", "OLD77"],
+    )
+    web.on(DK_DETAILS_PATH, dk_error(404, "Requested Product Not Found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), cord))
+    matches = digikey.part(asked)
+    assert [p.manufacturer_part_number for p in matches.parts] == ["AC-C13 NA"]
+    assert asked in matches.notes[0]
+    assert matches.parts[0].may_be_stale_hours == 24
+
+
+def test_details_for_another_spelling_are_kept(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    matches = digikey.part("REG1117\u201133")
+    assert len(matches.parts) == 1
+    assert matches.notes
+    assert web.sent_to(DK_KEYWORD_PATH) == []
+
+
+def test_a_literal_match_hides_other_spellings(web: FakeWeb, digikey: DigiKey) -> None:
+    plus = dk_product(ManufacturerProductNumber="DS1307+", ProductUrl="https://x.example/plus")
+    plain = dk_product(ManufacturerProductNumber="DS1307", ProductUrl="https://x.example/plain")
+    web.on(DK_DETAILS_PATH, dk_error(404, "Duplicate Products found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(plus, plain))
+    matches = digikey.part("ds1307")
+    assert [p.manufacturer_part_number for p in matches.parts] == ["DS1307"]
+    assert matches.notes == []
+
+
+def test_a_number_of_only_punctuation_matches_nothing(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_error(404, "Requested Product Not Found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(OtherNames=["--"])))
+    assert digikey.part("///").parts == []
+
+
+def test_a_query_too_long_for_digikey_is_not_sent(web: FakeWeb, digikey: DigiKey) -> None:
+    for ask in (digikey.part, lambda q: digikey.search(q, 1, in_stock=False)):
+        with pytest.raises(DistributorError) as failure:
+            ask("A" * 251)
+        assert failure.value.code is Code.INVALID_QUERY
+    assert web.requests == []
 
 
 def test_part_falls_back_to_exact_keyword_matches(web: FakeWeb, digikey: DigiKey) -> None:
@@ -179,8 +258,11 @@ def test_refused_details_without_account_id_use_keyword_search(
 
 def test_search_request_and_order(web: FakeWeb, digikey: DigiKey) -> None:
     exact = dk_product(ManufacturerProductNumber="EXACT")
-    sold_out = dk_product(ManufacturerProductNumber="GONE", QuantityAvailable=0)
-    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), exact=(exact, sold_out)))
+    sold_out = without(
+        dk_product(ManufacturerProductNumber="GONE", ProductVariations=[dk_offer("1-ND", 0)]),
+        "QuantityAvailable",
+    )
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), exact=(sold_out, exact)))
     matches = digikey.search("3.3V regulator", 2, in_stock=True)
     assert json.loads(web.requests[-1].body or b"") == {
         "Keywords": "3.3V regulator",

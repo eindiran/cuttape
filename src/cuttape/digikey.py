@@ -6,6 +6,7 @@ https://developer.digikey.com/products/product-information-v4/productsearch
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import threading
@@ -99,44 +100,52 @@ class DigiKey:
         """
         The first `limit` keyword matches, exact part number matches before the others.
         """
-        if len(keywords) > _MAX_KEYWORD_CHARS:
-            raise DistributorError(
-                Code.INVALID_QUERY, f"DigiKey takes at most {_MAX_KEYWORD_CHARS} characters"
-            )
-        request: dict[str, Any] = {"Keywords": keywords, "Limit": limit, "Offset": 0}
-        if in_stock:
-            request["FilterOptionsRequest"] = {"SearchOptions": ["InStock"]}
-        answer = self._call(Endpoint.DIGIKEY_KEYWORD, body=json.dumps(request).encode())
-        if not isinstance(answer.get("Products"), list):
-            raise DistributorError(Code.BAD_RESPONSE, "DigiKey's answer has no product list")
-        retrieved_at = model.timestamp(self._now())
-        currency = _currency(answer)
-        products = [
-            *model.mappings(answer.get("ExactMatches")),
-            *model.mappings(answer["Products"]),
+        products, answer, retrieved_at = self._keyword(keywords, limit, in_stock=in_stock)
+        found = [
+            _part(product, _currency(answer), retrieved_at, model.DIGIKEY_KEYWORD_AGE_H)
+            for product in products
         ]
-        parts = {
-            (p.manufacturer, p.manufacturer_part_number, p.product_url): p
-            for p in (
-                _part(product, currency, retrieved_at, model.DIGIKEY_KEYWORD_AGE_H)
-                for product in products
-            )
-        }
-        found = list(parts.values())
         if in_stock:
             # The filter is not documented to cover ExactMatches.
             found = [p for p in found if p.stock != 0]
         total = model.count(answer.get("ProductsCount"))
         return model.Matches(found[:limit], total, retrieved_at, [])
 
+    def _keyword(
+        self, keywords: str, limit: int, *, in_stock: bool
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+        """
+        The distinct products of a keyword search, the whole answer, and when it came.
+        """
+        _check_length(keywords)
+        request: dict[str, Any] = {"Keywords": keywords, "Limit": limit, "Offset": 0}
+        if in_stock:
+            request["FilterOptionsRequest"] = {"SearchOptions": ["InStock"]}
+        answer = self._call(Endpoint.DIGIKEY_KEYWORD, body=json.dumps(request).encode())
+        if not isinstance(answer.get("Products"), list):
+            raise DistributorError(Code.BAD_RESPONSE, "DigiKey's answer has no product list")
+        products = {
+            (
+                model.text(model.mapping(product.get("Manufacturer")).get("Name")),
+                model.text(product.get("ManufacturerProductNumber")),
+                model.text(product.get("ProductUrl")),
+            ): product
+            for product in [
+                *model.mappings(answer.get("ExactMatches")),
+                *model.mappings(answer["Products"]),
+            ]
+        }
+        return list(products.values()), answer, model.timestamp(self._now())
+
     def part(self, number: str) -> model.Matches:
         """
         The parts whose manufacturer or DigiKey number is `number`.
 
-        Product details are current but name one product. When they have no exact match,
-        or are refused for want of an account ID, the keyword search is used instead.
+        Product details are current but name one product. When they have no match, or are
+        refused for want of an account ID, the keyword search is used instead.
         """
-        note = None
+        _check_length(number)
+        notes = []
         try:
             answer = self._call(Endpoint.DIGIKEY_DETAILS, number=number)
         except DistributorError as e:
@@ -144,7 +153,7 @@ class DigiKey:
             if e.code is not Code.NOT_FOUND:
                 if not (no_account and e.code in {Code.REJECTED, Code.AUTH}):
                     raise
-                note = (
+                notes.append(
                     f"DigiKey refused product details ({e.message}), so this is keyword search "
                     "data. DigiKey documents account_id in config.toml as required for them."
                 )
@@ -152,13 +161,44 @@ class DigiKey:
             product = answer.get("Product")
             if not isinstance(product, dict):
                 raise DistributorError(Code.BAD_RESPONSE, "DigiKey's answer has no product")
-            retrieved_at = model.timestamp(self._now())
-            found = _part(product, _currency(answer), retrieved_at, None)
-            if _is_numbered(found, number):
-                return model.Matches([found], 1, retrieved_at, [])
-        matches = self.search(number, 50, in_stock=False)
-        exact = [p for p in matches.parts if _is_numbered(p, number)]
-        return model.Matches(exact, len(exact), matches.retrieved_at, [note] if note else [])
+            if matches := self._numbered([product], number, answer, None):
+                return matches
+        products, answer, retrieved_at = self._keyword(number, 50, in_stock=False)
+        matches = self._numbered(products, number, answer, model.DIGIKEY_KEYWORD_AGE_H)
+        if matches is None:
+            return model.Matches([], 0, retrieved_at, notes)
+        return dataclasses.replace(matches, notes=[*notes, *matches.notes])
+
+    def _numbered(
+        self,
+        products: list[dict[str, Any]],
+        number: str,
+        answer: dict[str, Any],
+        stale_hours: int | None,
+    ) -> model.Matches | None:
+        """
+        The products numbered `number`, or else those that have it as an alternate number
+        or with other punctuation, with a note that says so. None without either.
+        """
+        notes = []
+        literal, loose = model.literal_key(number), model.loose_key(number)
+        found = [p for p in products if literal in map(model.literal_key, _numbers(p))]
+        if not found and loose:
+            found = [
+                p
+                for p in products
+                if loose in map(model.loose_key, [*_numbers(p), *_other_names(p)])
+            ]
+            notes.append(
+                f'No part is numbered "{number}" exactly. DigiKey has these under that number '
+                "with other punctuation or as an alternate number: check that it is the part "
+                "you mean."
+            )
+        if not found:
+            return None
+        retrieved_at = model.timestamp(self._now())
+        parts = [_part(p, _currency(answer), retrieved_at, stale_hours) for p in found]
+        return model.Matches(parts, len(parts), retrieved_at, notes)
 
     def _call(
         self, endpoint: Endpoint, *, number: str | None = None, body: bytes | None = None
@@ -251,10 +291,40 @@ def _currency(answer: dict[str, Any]) -> str | None:
     return model.text(model.mapping(answer.get("SearchLocaleUsed")).get("Currency"))
 
 
-def _is_numbered(part: model.Part, number: str) -> bool:
-    return model.same_number(part.manufacturer_part_number, number) or any(
-        model.same_number(offer.distributor_part_number, number) for offer in part.offers
-    )
+def _check_length(query: str) -> None:
+    if len(query) > _MAX_KEYWORD_CHARS:
+        raise DistributorError(
+            Code.INVALID_QUERY, f"DigiKey takes at most {_MAX_KEYWORD_CHARS} characters"
+        )
+
+
+def _numbers(product: dict[str, Any]) -> list[str]:
+    """
+    The manufacturer's number of a product and DigiKey's number of each packaging.
+    """
+    variations = model.mappings(product.get("ProductVariations"))
+    numbers = [
+        product.get("ManufacturerProductNumber"),
+        *(v.get("DigiKeyProductNumber") for v in variations),
+    ]
+    return [number for number in map(model.text, numbers) if number]
+
+
+def _other_names(product: dict[str, Any]) -> list[str]:
+    names = product.get("OtherNames")
+    return [n for n in map(model.text, names) if n] if isinstance(names, list) else []
+
+
+def _stock(product: dict[str, Any], offers: Sequence[model.Offer]) -> int | None:
+    """
+    The largest stock of one offer, or DigiKey's figure for the part when no offer has one.
+
+    DigiKey's figure is left out for sold-out parts and can be more than its offers hold.
+    """
+    stated = [offer.stock for offer in offers if offer.stock is not None]
+    if any(stated) or (stated and len(stated) == len(offers)):
+        return max(stated)
+    return model.count(product.get("QuantityAvailable"))
 
 
 def _lifecycle(product: dict[str, Any]) -> str | None:
@@ -284,18 +354,20 @@ def _offer(variation: dict[str, Any], currency: str | None) -> model.Offer:
 def _part(
     product: dict[str, Any], currency: str | None, retrieved_at: str, stale_hours: int | None
 ) -> model.Part:
-    weeks = model.count(product.get("ManufacturerLeadWeeks"))
+    # DigiKey sends 0 for parts that only third parties sell.
+    weeks = model.positive(product.get("ManufacturerLeadWeeks"))
+    offers = [_offer(v, currency) for v in model.mappings(product.get("ProductVariations"))]
     return model.Part(
         distributor=NAME,
         manufacturer=model.text(model.mapping(product.get("Manufacturer")).get("Name")),
         manufacturer_part_number=model.text(product.get("ManufacturerProductNumber")),
         description=model.text(model.mapping(product.get("Description")).get("ProductDescription")),
-        stock=model.count(product.get("QuantityAvailable")),
+        stock=_stock(product, offers),
         lead_time_days=None if weeks is None else weeks * 7,
         lifecycle=_lifecycle(product),
         product_url=model.url(product.get("ProductUrl")),
         datasheet_url=model.url(product.get("DatasheetUrl")),
-        offers=[_offer(v, currency) for v in model.mappings(product.get("ProductVariations"))],
+        offers=offers,
         retrieved_at=retrieved_at,
         may_be_stale_hours=stale_hours,
     )

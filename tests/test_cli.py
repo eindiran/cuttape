@@ -45,7 +45,7 @@ def test_found(web: FakeWeb, run: Run) -> None:
     web.on(DK_DETAILS_PATH, dk_details())
     code, document = run("part", "REG1117-33")
     assert (code, document["status"], document["error"]) == (0, "found", None)
-    assert document["parts"][0]["stock"] == 12321
+    assert document["parts"][0]["stock"] == 7321
     assert document["retrieved_at"] == "2027-01-15T08:00:00Z"
 
 

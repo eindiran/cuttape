@@ -47,8 +47,11 @@ keys are listed in [config.py](src/cuttape/config.py).
 
 - `null`, or `unknown` in text, means that DigiKey did not state the value.
 - DigiKey's keyword search data can be 24 hours old, which `may_be_stale_hours` says.
-  `part` returns current data, except for a number that several manufacturers use: those
-  come from the keyword search. Look one up by its DigiKey number for current data.
+  `part` returns current data, except for a number that several manufacturers use or that
+  DigiKey spells differently: those come from the keyword search. Look one up by its DigiKey
+  number for current data.
+- A part's `stock` is the most that one of its offers can supply, since an order is filled
+  from one offer.
 - DigiKey's API does not state an order multiple.
 
 Register the server in Claude Code:

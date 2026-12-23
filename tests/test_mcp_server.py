@@ -42,6 +42,7 @@ def test_only_two_read_only_tools(build: Build, config: Config) -> None:
     tools = asyncio.run(main()).tools
     assert {t.name for t in tools} == {"search_parts", "get_part"}
     assert all(t.annotations and t.annotations.read_only_hint for t in tools)
+    assert all(t.input_schema["additionalProperties"] is False for t in tools)
 
 
 def test_get_part(web: FakeWeb, build: Build, config: Config) -> None:
@@ -56,6 +57,13 @@ def test_search_parts_reports_failure(web: FakeWeb, build: Build, config: Config
     result = _call(build(config), "search_parts", {"keywords": "regulator", "limit": 5})
     assert result.structured_content["status"] == "failed"
     assert result.structured_content["error"]["code"] == "unavailable"
+
+
+def test_unknown_arguments_are_refused(web: FakeWeb, build: Build, config: Config) -> None:
+    result = _call(build(config), "search_parts", {"keywords": "x", "offset": 10})
+    assert result.is_error
+    assert "no argument offset" in result.content[0].text
+    assert web.requests == []
 
 
 def test_bad_arguments_are_tool_errors(web: FakeWeb, build: Build, config: Config) -> None:

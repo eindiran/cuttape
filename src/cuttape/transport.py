@@ -32,12 +32,17 @@ if TYPE_CHECKING:
 
     from cuttape.state import RateLimiter
 
-TIMEOUT_S = 20.0
+TIMEOUT_S = 10.0
 _ATTEMPTS = 3
+# No retry starts this long after the first attempt (seconds). With the timeout, a lookup
+# that gets no answer fails after about 20 s.
+_RETRY_WINDOW_S = 15.0
 _MAX_BODY_BYTES = 20_000_000
 _MAX_MESSAGE_CHARS = 300
 # How long an exhausted daily quota is believed when no Retry-After came (seconds).
 _QUOTA_BLOCK_S = 3600.0
+# The longest it is believed when one came: the quota is daily.
+_MAX_QUOTA_BLOCK_S = 86400.0
 
 
 class Endpoint(Enum):
@@ -184,7 +189,8 @@ class Transport:
     Sends requests within the rate limits and retries what can pass.
 
     Server errors, lost connections and short rate limits are retried, `_ATTEMPTS` calls
-    in all. An exhausted daily quota is not, and further calls are refused until it ends.
+    in all within `_RETRY_WINDOW_S`. An exhausted daily quota is not, and further calls are
+    refused until it ends.
     """
 
     def __init__(
@@ -221,6 +227,7 @@ class Transport:
         url = endpoint.url(number)
         sent = {"Accept": "application/json", "User-Agent": "cuttape", **(headers or {})}
         request = Request(endpoint.value[0], url, sent, body)
+        started = self._now()
         for attempt in range(1, _ATTEMPTS + 1):
             # DigiKey's quota is for the Product Information API, which the token is not in.
             if endpoint is not Endpoint.DIGIKEY_TOKEN:
@@ -229,7 +236,7 @@ class Transport:
             if isinstance(outcome, dict):
                 return outcome
             wait = self._wait_before_retry(outcome, attempt)
-            if wait is None:
+            if wait is None or self._now() - started > _RETRY_WINDOW_S:
                 raise DistributorError(
                     outcome.code, redact(outcome.message, secrets), outcome.retry_after_s
                 )
@@ -246,7 +253,9 @@ class Transport:
             return DistributorError(Code.UNAVAILABLE, f"HTTP {response.status}", wait)
         if failure := classify(response, wait):
             if failure.code is Code.DAILY_QUOTA:
-                self._limiter.block(_QUOTA_BLOCK_S if wait is None else wait)
+                self._limiter.block(
+                    _QUOTA_BLOCK_S if wait is None else min(wait, _MAX_QUOTA_BLOCK_S)
+                )
             return failure
         document = response.json()
         if response.status != HTTPStatus.OK or not isinstance(document, dict):

@@ -20,8 +20,10 @@ from cuttape.digikey import DigiKey
 from cuttape.errors import Code, DistributorError
 from cuttape.state import Limits, RateLimiter
 from cuttape.transport import (
+    TIMEOUT_S,
     Endpoint,
     Request,
+    Response,
     UnreachableError,
     retry_after_s,
     urllib_send,
@@ -122,6 +124,33 @@ def test_exhausted_quota_stops_calls_until_it_ends(
         assert failure.value.code is Code.DAILY_QUOTA
     assert len(web.sent_to(DK_DETAILS_PATH)) == 1
     clock.time += 6
+    assert digikey.part("REG1117-33").parts
+
+
+def test_a_lookup_without_an_answer_gives_up_soon(
+    web: FakeWeb, digikey: DigiKey, clock: Clock
+) -> None:
+    def time_out(_request: Request) -> Response:
+        clock.time += TIMEOUT_S
+        raise UnreachableError("TimeoutError")
+
+    web.on(DK_DETAILS_PATH, time_out)
+    started = clock.time
+    with pytest.raises(DistributorError) as failure:
+        digikey.part("REG1117-33")
+    assert failure.value.code is Code.UNAVAILABLE
+    assert len(web.sent_to(DK_DETAILS_PATH)) == 2
+    assert clock.time - started <= 25
+
+
+def test_an_absurd_retry_after_blocks_for_a_day_at_most(
+    web: FakeWeb, digikey: DigiKey, clock: Clock
+) -> None:
+    daily = dk_error(429, "Daily Ratelimit exceeded", {"retry-after": "999999999"})
+    web.on(DK_DETAILS_PATH, daily, dk_details())
+    with pytest.raises(DistributorError):
+        digikey.part("REG1117-33")
+    clock.time += 86401
     assert digikey.part("REG1117-33").parts
 
 
