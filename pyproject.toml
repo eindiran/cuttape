@@ -8,6 +8,15 @@ version = "0.1.0"
 description = "Read-only part lookup at DigiKey, as a CLI and an MCP server"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["digikey", "electronics", "parts", "bom", "mcp"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
 requires-python = ">=3.12"
 dependencies = []
 
@@ -23,6 +32,10 @@ dev = [
     "ruff>=0.17",
     "ty>=0.0.89",
 ]
+
+[project.urls]
+Repository = "https://github.com/eindiran/cuttape"
+Releases = "https://github.com/eindiran/cuttape/releases"
 
 [project.scripts]
 cuttape = "cuttape.cli:main"
