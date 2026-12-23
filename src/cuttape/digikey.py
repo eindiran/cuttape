@@ -30,6 +30,8 @@ NAME = "digikey"
 # https://developer.digikey.com/documentation, "Rate Limits"
 LIMITS = Limits(per_minute=120, per_day=1000)
 _MAX_KEYWORD_CHARS = 250
+# The most products one search returns.
+_MAX_PRODUCTS = 50
 # A token is renewed this long before it expires (seconds). They last about 10 minutes.
 _RENEW_EARLY_S = 60.0
 _NO_STOCK_NOTE = (
@@ -123,10 +125,12 @@ class DigiKey:
         elif not shown:
             notes.append(_NO_MATCH_NOTE)
         elif len(found) > limit or (total or 0) > len(products):
-            notes.append(
-                f"Only {len(shown)} of {total or 'more'} matches are shown. Add words to narrow "
-                "the search."
+            advice = (
+                f"Raise the limit to {total} to see all."
+                if total and total <= _MAX_PRODUCTS
+                else "Add words to narrow the search."
             )
+            notes.append(f"Only {len(shown)} of {total or 'more'} matches are shown. {advice}")
         return model.Matches(
             total_matches=total,
             retrieved_at=retrieved_at,
@@ -188,7 +192,7 @@ class DigiKey:
                 raise DistributorError(Code.BAD_RESPONSE, "DigiKey's answer has no product")
             if matches := self._numbered([product], number, answer, None):
                 return matches
-        products, answer, retrieved_at = self._keyword(number, 50, in_stock=False)
+        products, answer, retrieved_at = self._keyword(number, _MAX_PRODUCTS, in_stock=False)
         if matches := self._numbered(products, number, answer, model.DIGIKEY_KEYWORD_AGE_H):
             return dataclasses.replace(matches, notes=[*notes, *matches.notes])
         return model.Matches(

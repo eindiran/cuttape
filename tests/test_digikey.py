@@ -330,9 +330,14 @@ def test_search_request_and_order(web: FakeWeb, digikey: DigiKey) -> None:
 def test_search_says_when_matches_are_left_out(web: FakeWeb, digikey: DigiKey) -> None:
     other = dk_product(ManufacturerProductNumber="OTHER")
     web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), other))
-    assert "1 of 6463" in digikey.search("x", 1, in_stock=False).notes[0]
+    (note,) = digikey.search("x", 1, in_stock=False).notes
+    assert "1 of 6463" in note
+    assert "Add words" in note
     web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), other, total=2))
-    assert "1 of 2" in digikey.search("x", 1, in_stock=False).notes[0]
+    (note,) = digikey.search("x", 1, in_stock=False).notes
+    assert "1 of 2" in note
+    assert "limit to 2" in note
+    assert "Add words" not in note
     assert digikey.search("x", 2, in_stock=False).notes == []
 
 
