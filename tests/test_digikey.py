@@ -172,13 +172,17 @@ def test_stock_is_what_one_offer_can_supply(
 @pytest.mark.parametrize(
     ("described", "shown"),
     [
-        ({"ProductDescription": "BALL BEARING 0.394", "DetailedDescription": "D" * 600}, "D" * 600),
+        (
+            {"ProductDescription": "1=56 PC", "DetailedDescription": "D" * 600},
+            "1=56 PC; " + "D" * 600,
+        ),
+        ({"ProductDescription": "Bearing", "DetailedDescription": "Ball bearing"}, "Ball bearing"),
         ({"ProductDescription": "BALL BEARING", "DetailedDescription": " "}, "BALL BEARING"),
         ({"ProductDescription": "BALL BEARING"}, "BALL BEARING"),
         ({}, None),
     ],
 )
-def test_description_is_the_whole_detailed_one(
+def test_description_has_the_short_and_the_whole_detailed_one(
     web: FakeWeb, digikey: DigiKey, described: dict[str, str], shown: str | None
 ) -> None:
     web.on(DK_DETAILS_PATH, dk_details(dk_product(Description=described)))

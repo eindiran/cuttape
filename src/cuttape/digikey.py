@@ -360,13 +360,15 @@ def _stock(product: dict[str, Any], offers: Sequence[model.Offer]) -> int | None
 
 def _description(product: dict[str, Any]) -> str | None:
     """
-    DigiKey's detailed description. It cuts the short one at 32 characters, which often
-    loses the size.
+    DigiKey's short and detailed descriptions. The short one is cut at 32 characters and
+    often loses the size, the detailed one can leave out the pack size or the type.
     """
     description = model.mapping(product.get("Description"))
-    return model.text(description.get("DetailedDescription")) or model.text(
-        description.get("ProductDescription")
-    )
+    short = model.text(description.get("ProductDescription"))
+    detailed = model.text(description.get("DetailedDescription"))
+    if short and detailed and short.casefold() not in detailed.casefold():
+        return f"{short}; {detailed}"
+    return detailed or short
 
 
 def _lifecycle(product: dict[str, Any]) -> str | None:
