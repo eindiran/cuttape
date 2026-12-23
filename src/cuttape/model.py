@@ -11,22 +11,20 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 # DigiKey: "Keyword search data is cached and may be up to 24 hours stale."
 # https://developer.digikey.com/faq
 DIGIKEY_KEYWORD_AGE_H = 24
 
 
-@dataclass(frozen=True)
-class PriceBreak:
+class PriceBreak(NamedTuple):
     """
-    The unit price from `quantity` pieces on.
+    The unit price from `quantity` pieces on. In JSON it is the pair [quantity, unit_price].
     """
 
     quantity: int
     unit_price: float | None
-    currency: str | None
 
 
 @dataclass(frozen=True)
@@ -50,7 +48,6 @@ class Part:
     One manufacturer part.
     """
 
-    distributor: str
     manufacturer: str | None
     manufacturer_part_number: str | None
     description: str | None
@@ -63,10 +60,6 @@ class Part:
     product_url: str | None
     datasheet_url: str | None
     offers: list[Offer]
-    # ISO 8601, UTC.
-    retrieved_at: str
-    # How old DigiKey says its data can be; None when it says nothing.
-    may_be_stale_hours: int | None
 
 
 @dataclass(frozen=True)
@@ -75,12 +68,17 @@ class Matches:
     What DigiKey answered.
     """
 
-    parts: list[Part]
     # Matches at DigiKey, of which `parts` can be the first few.
     total_matches: int | None
+    # ISO 8601, UTC.
     retrieved_at: str
+    # How old DigiKey says its data can be; None when it says nothing.
+    may_be_stale_hours: int | None
+    # Of all prices.
+    currency: str | None
     # What the user should know about how the answer came about.
     notes: list[str]
+    parts: list[Part]
 
 
 def timestamp(now: float) -> str:

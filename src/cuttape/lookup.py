@@ -75,6 +75,7 @@ def _run(query: str, ask: Callable[[], Matches]) -> dict[str, Any]:
             "status": str(status),
             "query": query,
             "error": None,
+            "distributor": NAME,
             **dataclasses.asdict(matches),
         }
     return {"status": str(Status.FAILED), "query": query, "error": error}

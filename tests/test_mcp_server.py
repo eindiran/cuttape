@@ -50,6 +50,9 @@ def test_get_part(web: FakeWeb, build: Build, config: Config) -> None:
     result = _call(build(config), "get_part", {"part_number": "REG1117-33"})
     assert not result.is_error
     assert result.structured_content["status"] == "found"
+    document = json.loads(result.content[0].text)
+    assert (document["distributor"], document["currency"]) == ("digikey", "USD")
+    assert document["parts"][0]["offers"][1]["price_breaks"] == [[1, 0.55], [10, 0.482]]
 
 
 def test_search_parts_reports_failure(web: FakeWeb, build: Build, config: Config) -> None:

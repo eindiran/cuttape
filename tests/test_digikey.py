@@ -110,20 +110,19 @@ def test_refused_credentials_are_not_retried(web: FakeWeb, digikey: DigiKey) -> 
 
 def test_details_are_converted(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(DK_DETAILS_PATH, dk_details())
-    (part,) = digikey.part("reg1117-33").parts
+    matches = digikey.part("reg1117-33")
+    (part,) = matches.parts
     assert part.stock == 7321
     assert part.lead_time_days == 84
     assert part.lifecycle == "Active"
     assert part.datasheet_url == "https://example.com/reg1117.pdf"
-    assert part.retrieved_at == "2027-01-15T08:00:00Z"
-    assert part.may_be_stale_hours is None
+    assert matches.retrieved_at == "2027-01-15T08:00:00Z"
+    assert matches.may_be_stale_hours is None
+    assert matches.currency == "USD"
     cut_tape = part.offers[1]
     assert cut_tape.distributor_part_number == "497-1-1-ND"
     assert (cut_tape.stock, cut_tape.min_order_quantity) == (7321, 1)
-    assert [(b.quantity, b.unit_price, b.currency) for b in cut_tape.price_breaks] == [
-        (1, 0.55, "USD"),
-        (10, 0.482, "USD"),
-    ]
+    assert cut_tape.price_breaks == [(1, 0.55), (10, 0.482)]
 
 
 def test_missing_values_are_unknown(web: FakeWeb, digikey: DigiKey) -> None:
@@ -191,7 +190,7 @@ def test_other_spellings_and_alternate_numbers_are_found_with_a_note(
     matches = digikey.part(asked)
     assert [p.manufacturer_part_number for p in matches.parts] == ["AC-C13 NA"]
     assert asked in matches.notes[0]
-    assert matches.parts[0].may_be_stale_hours == 24
+    assert matches.may_be_stale_hours == 24
 
 
 def test_details_for_another_spelling_are_kept(web: FakeWeb, digikey: DigiKey) -> None:
@@ -233,7 +232,7 @@ def test_part_falls_back_to_exact_keyword_matches(web: FakeWeb, digikey: DigiKey
     web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), near, exact=(dk_product(), other_maker)))
     matches = digikey.part("REG1117-33")
     assert [p.manufacturer for p in matches.parts] == ["Example Semi", "Other"]
-    assert matches.parts[0].may_be_stale_hours == 24
+    assert matches.may_be_stale_hours == 24
 
 
 def test_details_of_another_part_are_not_returned(web: FakeWeb, digikey: DigiKey) -> None:

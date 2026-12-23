@@ -101,15 +101,19 @@ class DigiKey:
         The first `limit` keyword matches, exact part number matches before the others.
         """
         products, answer, retrieved_at = self._keyword(keywords, limit, in_stock=in_stock)
-        found = [
-            _part(product, _currency(answer), retrieved_at, model.DIGIKEY_KEYWORD_AGE_H)
-            for product in products
-        ]
+        found = [_part(product) for product in products]
         if in_stock:
             # The filter is not documented to cover ExactMatches.
             found = [p for p in found if p.stock != 0]
         total = model.count(answer.get("ProductsCount"))
-        return model.Matches(found[:limit], total, retrieved_at, [])
+        return model.Matches(
+            total_matches=total,
+            retrieved_at=retrieved_at,
+            may_be_stale_hours=model.DIGIKEY_KEYWORD_AGE_H,
+            currency=_currency(answer),
+            notes=[],
+            parts=found[:limit],
+        )
 
     def _keyword(
         self, keywords: str, limit: int, *, in_stock: bool
@@ -164,10 +168,16 @@ class DigiKey:
             if matches := self._numbered([product], number, answer, None):
                 return matches
         products, answer, retrieved_at = self._keyword(number, 50, in_stock=False)
-        matches = self._numbered(products, number, answer, model.DIGIKEY_KEYWORD_AGE_H)
-        if matches is None:
-            return model.Matches([], 0, retrieved_at, notes)
-        return dataclasses.replace(matches, notes=[*notes, *matches.notes])
+        if matches := self._numbered(products, number, answer, model.DIGIKEY_KEYWORD_AGE_H):
+            return dataclasses.replace(matches, notes=[*notes, *matches.notes])
+        return model.Matches(
+            total_matches=0,
+            retrieved_at=retrieved_at,
+            may_be_stale_hours=model.DIGIKEY_KEYWORD_AGE_H,
+            currency=_currency(answer),
+            notes=notes,
+            parts=[],
+        )
 
     def _numbered(
         self,
@@ -196,9 +206,14 @@ class DigiKey:
             )
         if not found:
             return None
-        retrieved_at = model.timestamp(self._now())
-        parts = [_part(p, _currency(answer), retrieved_at, stale_hours) for p in found]
-        return model.Matches(parts, len(parts), retrieved_at, notes)
+        return model.Matches(
+            total_matches=len(found),
+            retrieved_at=model.timestamp(self._now()),
+            may_be_stale_hours=stale_hours,
+            currency=_currency(answer),
+            notes=notes,
+            parts=[_part(p) for p in found],
+        )
 
     def _call(
         self, endpoint: Endpoint, *, number: str | None = None, body: bytes | None = None
@@ -335,7 +350,7 @@ def _lifecycle(product: dict[str, Any]) -> str | None:
     return "End of life" if product.get("EndOfLife") is True else None
 
 
-def _offer(variation: dict[str, Any], currency: str | None) -> model.Offer:
+def _offer(variation: dict[str, Any]) -> model.Offer:
     marketplace = variation.get("MarketPlace")
     return model.Offer(
         distributor_part_number=model.text(variation.get("DigiKeyProductNumber")),
@@ -344,21 +359,18 @@ def _offer(variation: dict[str, Any], currency: str | None) -> model.Offer:
         min_order_quantity=model.positive(variation.get("MinimumOrderQuantity")),
         marketplace=marketplace if isinstance(marketplace, bool) else None,
         price_breaks=[
-            model.PriceBreak(quantity, model.price(entry.get("UnitPrice")), currency)
+            model.PriceBreak(quantity, model.price(entry.get("UnitPrice")))
             for entry in model.mappings(variation.get("StandardPricing"))
             if (quantity := model.positive(entry.get("BreakQuantity")))
         ],
     )
 
 
-def _part(
-    product: dict[str, Any], currency: str | None, retrieved_at: str, stale_hours: int | None
-) -> model.Part:
+def _part(product: dict[str, Any]) -> model.Part:
     # DigiKey sends 0 for parts that only third parties sell.
     weeks = model.positive(product.get("ManufacturerLeadWeeks"))
-    offers = [_offer(v, currency) for v in model.mappings(product.get("ProductVariations"))]
+    offers = [_offer(v) for v in model.mappings(product.get("ProductVariations"))]
     return model.Part(
-        distributor=NAME,
         manufacturer=model.text(model.mapping(product.get("Manufacturer")).get("Name")),
         manufacturer_part_number=model.text(product.get("ManufacturerProductNumber")),
         description=model.text(model.mapping(product.get("Description")).get("ProductDescription")),
@@ -368,6 +380,4 @@ def _part(
         product_url=model.url(product.get("ProductUrl")),
         datasheet_url=model.url(product.get("DatasheetUrl")),
         offers=offers,
-        retrieved_at=retrieved_at,
-        may_be_stale_hours=stale_hours,
     )

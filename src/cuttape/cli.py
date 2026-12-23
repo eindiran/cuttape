@@ -77,7 +77,7 @@ def _shown(value: object) -> str:
     return "unknown" if value is None else str(value)
 
 
-def _part_lines(part: dict[str, Any]) -> Iterator[str]:
+def _part_lines(part: dict[str, Any], currency: str | None) -> Iterator[str]:
     """
     One part of the JSON document as text.
     """
@@ -97,8 +97,8 @@ def _part_lines(part: dict[str, Any]) -> Iterator[str]:
             f"min {_shown(offer['min_order_quantity'])}{third_party}"
         )
         prices = [
-            f"{b['quantity']}+ {_shown(b['unit_price'])} {b['currency'] or ''}".rstrip()
-            for b in offer["price_breaks"]
+            f"{quantity}+ {_shown(price)} {currency or ''}".rstrip()
+            for quantity, price in offer["price_breaks"]
         ]
         yield f"      price {', '.join(prices) or 'unknown'}"
     yield f"    product {_shown(part['product_url'])}"
@@ -114,8 +114,7 @@ def _lines(document: dict[str, Any]) -> Iterator[str]:
         later = "" if retry is None else f" (try again in {retry:.0f} s)"
         yield f"failed, {error['code']}: {error['message']}{later}"
         return
-    parts = document["parts"]
-    stale = max((p["may_be_stale_hours"] or 0 for p in parts), default=0)
+    parts, stale = document["parts"], document["may_be_stale_hours"]
     age = f", data up to {stale} h old" if stale else ""
     yield (
         f"DigiKey: {len(parts)} of {_shown(document['total_matches'])} matches, "
@@ -123,7 +122,7 @@ def _lines(document: dict[str, Any]) -> Iterator[str]:
     )
     yield from (f"  note: {note}" for note in document["notes"])
     for part in parts:
-        yield from _part_lines(part)
+        yield from _part_lines(part, document["currency"])
 
 
 def run(argv: Sequence[str], build: Callable[[Config], DigiKey] = lookup.connect) -> int:

@@ -26,7 +26,9 @@ or failed. A failed lookup has an error with a code and a message: tell the user
 does not mean that DigiKey does not sell the part.
 
 An order is filled from one offer: compare the quantity needed with that offer's stock and
-min_order_quantity. notes says when a part was matched by another spelling of its number.
+min_order_quantity. price_breaks lists pairs of a quantity and the unit price from that
+quantity on, in the result's currency. notes says when a part was matched by another spelling
+of its number.
 
 null means unknown. Do not report it as zero, out of stock or in stock. may_be_stale_hours
 says how old the data can be: check stock that matters with get_part and the DigiKey
