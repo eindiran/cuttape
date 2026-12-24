@@ -3,6 +3,7 @@ The planner: the cheapest way to buy one part, and the choice of suppliers for a
 """
 
 import dataclasses
+import json
 from typing import Any
 
 import pytest
@@ -286,6 +287,8 @@ def test_command(
     out = capsys.readouterr().out
     assert "Mouser: 5.60 USD, all parts" in out
     assert "10 at 0.56 = 5.60 USD, 511-REG1117-33" in out
+    assert cli.run(["plan", "REG1117-33=7", "--from", "automationdirect", "--json"], connect) == 3
+    assert "prices can be for packs" in json.loads(capsys.readouterr().out)["error"]["message"]
 
 
 @pytest.mark.parametrize("code", [Code.REJECTED, Code.BAD_RESPONSE])

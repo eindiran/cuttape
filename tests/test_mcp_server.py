@@ -71,43 +71,61 @@ def test_agents_learn_the_ranking_and_what_is_off(config: Config, connect: Conne
     unranked = build(config, connect).instructions or ""
     assert "The user has not said which to prefer." in unranked
     assert "with the better offer" in unranked
-    chosen = dataclasses.replace(config, suppliers=("mouser",), ranked=True)
-    assert "prefers mouser. Also here: digikey." in (build(chosen, connect).instructions or "")
-    chosen = dataclasses.replace(config, ranked=True, disabled=("mouser",))
+    chosen = dataclasses.replace(
+        config, suppliers=("automationdirect",), ranked=True, disabled=("mouser",)
+    )
     instructions = build(chosen, connect).instructions or ""
+    assert "prefers automationdirect. Also here: digikey." in instructions
     assert "the supplier the user prefers" in instructions
     assert "Not here: mouser. Turned off by the user." in instructions
     schema = json.dumps(_tools(chosen, connect)["get_part"].input_schema)
     assert "mouser" not in schema
-    assert "Default: digikey." in schema
+    assert "Default: automationdirect." in schema
     only = json.dumps(
         _tools(dataclasses.replace(config, only=True), connect)["get_part"].input_schema
     )
     assert "digikey" in only
-    assert "mouser" not in only
+    assert "automationdirect" not in only
     with pytest.raises(ConfigError):
         build(dataclasses.replace(config, only=True, disabled=("digikey",)), connect)
 
 
 def test_no_text_is_so_long_that_clients_cut_it(config: Config, connect: Connect) -> None:
-    every_line = dataclasses.replace(config, suppliers=("mouser", "digikey"), ranked=True)
+    (config.config_dir / "mouser_api_key").unlink()
+    every_line = dataclasses.replace(config, suppliers=("automationdirect", "digikey"), ranked=True)
     instructions = build(every_line, connect).instructions or ""
+    assert "Keys are missing" in instructions
     assert len(instructions) < 2048
     assert all(len(t.description) < 2048 for t in _tools(config, connect).values())
 
 
 def test_agents_learn_why_a_supplier_is_not_there(config: Config, connect: Connect) -> None:
     (config.config_dir / "mouser_api_key").unlink()
-    instructions = build(config, connect).instructions or ""
+    without = dataclasses.replace(config, disabled=("automationdirect",))
+    instructions = build(without, connect).instructions or ""
     assert "Not here: mouser. Keys are missing" in instructions
-    asked = {"part_number": "x", "suppliers": ["digikey", "mouser"]}
-    for using, reason in (
-        (config, "Keys are missing"),
-        (dataclasses.replace(config, disabled=("mouser",)), "Turned off by the user"),
+    for tool, arguments, reason in (
+        ("get_part", {"part_number": "x", "suppliers": ["digikey", "mouser"]}, "Keys are missing"),
+        (
+            "get_part",
+            {"part_number": "x", "suppliers": ["automationdirect"]},
+            "Turned off by the user",
+        ),
     ):
-        result = _call(using, connect, "get_part", asked)
+        result = _call(without, connect, tool, arguments)
         assert result.is_error
         assert reason in result.content[0].text
+
+
+def test_a_supplier_without_search_is_only_offered_for_part_numbers(
+    config: Config, connect: Connect
+) -> None:
+    assert "for get_part only: automationdirect." in (build(config, connect).instructions or "")
+    tools = _tools(config, connect)
+    offers = {n for n, t in tools.items() if "automationdirect" in json.dumps(t.input_schema)}
+    assert offers == {"get_part"}
+    only = dataclasses.replace(config, suppliers=("automationdirect",), only=True)
+    assert set(_tools(only, connect)) == {"get_part"}
 
 
 def test_get_part(web: FakeWeb, config: Config, connect: Connect) -> None:
@@ -148,9 +166,18 @@ def test_plan_order(web: FakeWeb, config: Config, connect: Connect) -> None:
         {"parts": []},
         {"parts": [{**parts[0], "quantity": 0}]},
         {"parts": [{**parts[0], "maker": "x"}]},
+        {"parts": parts, "suppliers": ["automationdirect"]},
         {"parts": parts, "suppliers": [["digikey"]]},
     ):
         assert _call(config, connect, "plan_order", bad).is_error
+    unplanned = {"parts": parts, "suppliers": ["automationdirect"]}
+    refused = _call(config, connect, "plan_order", unplanned)
+    assert "prices can be for packs" in refused.content[0].text
+
+
+def test_no_planner_without_a_supplier_for_it(config: Config, connect: Connect) -> None:
+    only = dataclasses.replace(config, suppliers=("automationdirect",), only=True)
+    assert "plan_order" not in _tools(only, connect)
 
 
 def test_find_related(web: FakeWeb, config: Config, connect: Connect) -> None:

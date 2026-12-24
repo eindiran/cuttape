@@ -4,9 +4,9 @@ Settings and credentials.
 Settings come from `~/.config/cuttape/config.toml`, every key of which is optional:
 
 ```toml
-suppliers = ["mouser", "digikey"]   # asked when a command names none, the preferred first;
+suppliers = ["digikey", "mouser"]   # asked when a command names none, the preferred first;
                                     # default: DigiKey
-disabled = ["mouser"]               # not used at all, whatever keys it has
+disabled = ["automationdirect"]     # not used at all, whatever keys it has
 
 [digikey]
 site = "US"
