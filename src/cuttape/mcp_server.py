@@ -8,7 +8,8 @@ runs, since the suppliers on offer depend on the config, so this module does wit
 `from __future__ import annotations`.
 """
 
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Any, Literal, override
@@ -19,7 +20,7 @@ from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from cuttape import files, lookup, mcp_account, plan, suppliers
-from cuttape.config import Config
+from cuttape.config import Config, load_config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.model import FileKind, RelatedKind
 from cuttape.suppliers import SUPPLIERS, Connect
@@ -78,15 +79,58 @@ class PlannedPart(BaseModel):
     )
 
 
+class _LiveConfig:
+    """
+    Reloads `config.toml` whenever it is added, edited or removed on disk, while leaving an
+    in-memory config intact when no file existed or was written.
+    """
+
+    def __init__(self, initial: Config) -> None:
+        self._initial = initial
+        self._current = initial
+        self._path = initial.config_dir / "config.toml"
+        self._snapshot = self._read()
+        self._generation = 0
+        self._lock = threading.Lock()
+
+    def _read(self) -> bytes | None:
+        try:
+            return self._path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            raise ConfigError(f"cannot read {self._path}: {e}") from e
+
+    def current(self) -> tuple[Config, int]:
+        """
+        The active config and a generation counter that increments on each reload.
+        """
+        with self._lock:
+            now = self._read()
+            if now != self._snapshot:
+                fresh = load_config(
+                    self._initial.config_dir,
+                    self._initial.state_dir,
+                    environ=self._initial.environ,
+                    data_dir=self._initial.data_dir,
+                )
+                suppliers.enabled(fresh)
+                self._current = fresh
+                self._snapshot = now
+                self._generation += 1
+            return self._current, self._generation
+
+
 class _StrictServer(MCPServer):
     """
     Refuses arguments a tool does not have. The library drops them, so that a misspelled or
     made-up option looks as if it had worked. For a supplier that is not offered, it says why.
     """
 
-    def __init__(self, instructions: str, not_offered: Mapping[str, str]) -> None:
+    def __init__(self, instructions: str, live: _LiveConfig, offered_names: Sequence[str]) -> None:
         super().__init__("cuttape", version=version("cuttape"), instructions=instructions)
-        self._not_offered = not_offered
+        self._live = live
+        self._offered = tuple(offered_names)
 
     @override
     async def list_tools(self) -> list[Tool]:
@@ -107,9 +151,15 @@ class _StrictServer(MCPServer):
                 raise ToolError(
                     f"{name} has no argument {', '.join(unknown)}. It takes {', '.join(known)}."
                 )
+        try:
+            current, _ = self._live.current()
+        except ConfigError as e:
+            raise ToolError(str(e)) from None
+        active = [n for n in self._offered if n in suppliers.enabled(current)]
+        not_offered = _not_offered(current, active)
         asked = [arguments.get("supplier"), *_listed(arguments.get("suppliers"))]
         for supplier in (a for a in asked if isinstance(a, str)):
-            if reason := self._not_offered.get(supplier):
+            if reason := not_offered.get(supplier):
                 setup = " `cuttape suppliers` shows the setup." if reason == _NO_KEYS else ""
                 raise ToolError(f"{supplier} cannot be asked. {reason}{setup}")
             unplanned = SUPPLIERS[supplier].not_planned if supplier in SUPPLIERS else ""
@@ -178,13 +228,53 @@ def build(  # noqa: PLR0915 - one tool after the other
     if not names:
         raise ConfigError("no supplier is left for agents: see `cuttape suppliers`")
     default = [n for n in config.suppliers if n in names] or names[:1]
+    live = _LiveConfig(config)
     clients = {name: connect(config, name, (Effect.READ,)) for name in names}
+    clients_gen = 0
+    clients_lock = threading.Lock()
     with_files = [n for n in names if n in suppliers.having("files")]
     with_search = [n for n in names if n in suppliers.having("search")]
     searched = [n for n in default if n in with_search] or with_search[:1]
     choosing = _BY_RANK if _preferred(config, names) else _BY_OFFER
     instructions = _INSTRUCTIONS.format(suppliers=_choice(config, names), choosing=choosing)
-    server = _StrictServer(instructions, _not_offered(config, names))
+    server = _StrictServer(instructions, live, names)
+
+    def read_clients(current: Config, gen: int) -> dict[str, Any]:
+        nonlocal clients, clients_gen
+        with clients_lock:
+            if gen != clients_gen:
+                active = [n for n in names if n in suppliers.enabled(current)]
+                clients = {n: connect(current, n, (Effect.READ,)) for n in active}
+                clients_gen = gen
+            return clients
+
+    def live_config() -> tuple[Config, int]:
+        try:
+            return live.current()
+        except ConfigError as e:
+            raise ToolError(str(e)) from None
+
+    def active_in(current: Config, pool: Sequence[str]) -> list[str]:
+        return [n for n in suppliers.enabled(current) if n in pool]
+
+    def chosen_names(
+        current: Config, chosen: Sequence[str] | None, pool: Sequence[str], *, all_active: bool
+    ) -> list[str]:
+        if chosen:
+            return list(dict.fromkeys(chosen))
+        active = active_in(current, pool)
+        if not active:
+            raise ToolError("no supplier is left for agents: see `cuttape suppliers`")
+        if all_active:
+            return active
+        preferred = [n for n in current.suppliers if n in active]
+        return preferred or active[:1]
+
+    def single_client(supplier: str) -> Any:
+        current, gen = live_config()
+        if supplier not in suppliers.enabled(current):
+            raise ToolError(f"{supplier} cannot be asked. {_OFF}")
+        return read_clients(current, gen)[supplier]
 
     Several = Annotated[  # noqa: N806 - a type
         list[Literal[*names]] | None,  # ty: ignore[invalid-type-form]
@@ -202,11 +292,15 @@ def build(  # noqa: PLR0915 - one tool after the other
         str, Field(description="The whole manufacturer or supplier number.", pattern=r"\S")
     ]
 
-    def asked(chosen: Sequence[str] | None) -> list[Any]:
-        return [clients[name] for name in dict.fromkeys(chosen or default)]
-
-    def not_asked(chosen: Sequence[str] | None) -> list[str]:
-        return [name for name in names if name not in (chosen or default)]
+    def asked(
+        chosen: Sequence[str] | None, pool: Sequence[str], *, all_active: bool = False
+    ) -> tuple[list[Any], list[str]]:
+        current, gen = live_config()
+        selected = chosen_names(current, chosen, pool, all_active=all_active)
+        active = read_clients(current, gen)
+        return [active[name] for name in selected], [
+            name for name in active_in(current, names) if name not in selected
+        ]
 
     def search_parts(  # noqa: PLR0913, PLR0917 - the options of the tool
         keywords: Annotated[
@@ -257,8 +351,9 @@ def build(  # noqa: PLR0915 - one tool after the other
         smallest_order is the offer that allows the least pieces, preferring stock, and
         other_offers counts the others. Use get_part to price a quantity.
         """
+        selected, _ = asked(suppliers, with_search)
         return lookup.search(
-            asked(suppliers or searched),
+            selected,
             keywords.strip(),
             limit,
             in_stock=in_stock,
@@ -295,10 +390,11 @@ def build(  # noqa: PLR0915 - one tool after the other
         may_be_stale_hours says how old the data can be: check stock that matters by the
         supplier's own number.
         """
+        selected, others = asked(suppliers, names)
         return lookup.part(
-            asked(suppliers),
+            selected,
             part_number.strip(),
-            not_asked(suppliers),
+            others,
             (manufacturer or "").strip() or None,
         )
 
@@ -306,8 +402,9 @@ def build(  # noqa: PLR0915 - one tool after the other
         """
         List the datasheets, CAD files and images a supplier has for one part.
         """
+        client = single_client(supplier)
         try:
-            found = clients[supplier].files(part_number.strip())
+            found = client.files(part_number.strip())
         except (SupplierError, OSError) as e:
             return {"status": "failed", "error": lookup.failure(e)}
         return {"status": "ok", "error": None, **files.listing(found)}
@@ -331,7 +428,7 @@ def build(  # noqa: PLR0915 - one tool after the other
         target = Path(directory)
         if not target.is_absolute():
             raise ToolError(f"{directory!r} is not an absolute path")
-        client, number = clients[supplier], part_number.strip()
+        client, number = single_client(supplier), part_number.strip()
         try:
             part = client.files(number)
             found = files.chosen(part.files, kind, label_contains)
@@ -373,8 +470,9 @@ def build(  # noqa: PLR0915 - one tool after the other
         ratings, pins or size: compare the parameters of both with get_part, and the datasheets.
         An empty list only means that the supplier has linked nothing.
         """
+        client = single_client(supplier)
         try:
-            found = lookup.related(clients[supplier], part_number.strip(), kind, limit)
+            found = lookup.related(client, part_number.strip(), kind, limit)
         except (SupplierError, OSError) as e:
             return {"status": "failed", "error": lookup.failure(e)}
         return {**found, "error": None}
@@ -402,12 +500,12 @@ def build(  # noqa: PLR0915 - one tool after the other
         use a number, find out which one is meant and name it, even if only one has stock. Read
         unavailable and notes before recommending a plan.
         """
-        chosen = list(dict.fromkeys(suppliers or planned))
+        selected, _ = asked(suppliers, planned, all_active=True)
         wanted = [
             plan.Wanted(p.part_number.strip(), p.quantity, (p.manufacturer or "").strip() or None)
             for p in parts
         ]
-        return plan.plan([clients[name] for name in chosen], wanted)
+        return plan.plan(selected, wanted)
 
     for tool, able, annotations in (
         (search_parts, with_search, _READ),
@@ -419,5 +517,5 @@ def build(  # noqa: PLR0915 - one tool after the other
     ):
         if able:
             server.add_tool(tool, annotations=annotations)
-    mcp_account.add_tools(server, config, connect, names)
+    mcp_account.add_tools(server, lambda: live_config()[0], connect, names)
     return server

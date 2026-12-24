@@ -2,12 +2,16 @@
 The MCP tools that fill carts, order and read an account.
 """
 
+import asyncio
 import dataclasses
 from typing import Any
 
 import pytest
+from mcp import Client
+from mcp.types import TextContent
 
-from cuttape.config import Config, OrderSettings
+from cuttape.config import Config, OrderSettings, load_config
+from cuttape.mcp_server import build
 from cuttape.suppliers import Connect
 from cuttape.transport import Effect
 from fakes import TOKEN_PATH, FakeWeb, answer
@@ -131,3 +135,48 @@ def test_subscriptions_come_with_mcmaster(config: Config, connect: Connect) -> N
         path.write_text("x", encoding="utf-8")
         path.chmod(0o600)
     assert "change_subscription" in _tools(config, connect)
+
+
+def test_order_settings_reload_while_the_server_runs(
+    web: FakeWeb, config: Config, connect: Connect
+) -> None:
+    config_file = config.config_dir / "config.toml"
+    config_file.write_text("[orders]\nallow = true\nmax_total = 100\n", encoding="utf-8")
+    loaded = load_config(
+        config.config_dir, config.state_dir, environ=config.environ, data_dir=config.data_dir
+    )
+    web.on("/api/v1/cart", answer(CART))
+    web.on(ORDER, order())
+
+    async def main() -> None:
+        async with Client(build(loaded, connect)) as client:
+            code = (await client.call_tool("preview_order", CHOICE)).structured_content["confirm"]
+            approved = {**CHOICE, "confirm": code}
+            config_file.write_text("[orders]\nallow = true\nmax_total = 5\n", encoding="utf-8")
+            capped = (await client.call_tool("place_order", approved)).structured_content
+            assert capped["error"]["code"] == "not_allowed"
+            assert "above max_total" in capped["error"]["message"]
+            config_file.write_text("[orders]\nallow = false\n", encoding="utf-8")
+            off = (await client.call_tool("place_order", approved)).structured_content
+            assert off["error"]["code"] == "not_allowed"
+            assert "orders are off" in off["error"]["message"]
+            config_file.write_text("[orders\n", encoding="utf-8")
+            broken = await client.call_tool("place_order", approved)
+            assert broken.is_error
+            assert isinstance(broken.content[0], TextContent)
+            assert "cannot read" in broken.content[0].text
+            config_file.unlink()
+            removed = (await client.call_tool("place_order", approved)).structured_content
+            assert removed["error"]["code"] == "not_allowed"
+            assert "orders are off" in removed["error"]["message"]
+            assert submitted(web) == 0
+            config_file.write_text("[orders]\nallow = true\nmax_total = 100\n", encoding="utf-8")
+            web.on(ORDER, order(), order(OrderID="888"))
+            placed = (await client.call_tool("place_order", approved)).structured_content
+            assert (placed["status"], placed["order"]["order_id"], submitted(web)) == (
+                "ok",
+                "888",
+                1,
+            )
+
+    asyncio.run(main())
