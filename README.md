@@ -11,6 +11,7 @@ You bring your own API keys (BYOK). AutomationDirect lookups work without one.
 | --- | --- | --- | --- | --- | --- | --- |
 | [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents | as a list | on its website | all but lists and barcodes |
 | [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo | | on its website | yes |
+| [LCSC](https://www.lcsc.com/agent/docs) | yes | yes | datasheet, photos | yes | on its website | no |
 | [AutomationDirect](https://www.automationdirect.com/api) | | yes | | | | yes |
 
 ## Install
@@ -34,10 +35,11 @@ is no cuttape server: a key is sent from your machine to the supplier that issue
 | --- | --- |
 | `digikey_client_id`, `digikey_client_secret` | A production app with [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations on developer.digikey.com. Add Order Status, MyLists and Barcode to it if you want them, with the callback `https://localhost`. MyLists and Barcode also need `cuttape login` |
 | `mouser_api_key` | A [Search API](https://www.mouser.com/en/api-search/) key |
+| `lcsc_api_key`, `lcsc_api_secret` | An [application](https://www.lcsc.com/agent) with an LCSC account. Use the production keys, as the sandbox is not supported, and put your IP address on its allow list |
 
 [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py) lists the
 keys of the optional `~/.config/cuttape/config.toml`. `suppliers = ["mouser", "digikey"]` are asked by
-default, the preferred first. `disabled = ["automationdirect"]` turns one off. For one run, or
+default, the preferred first. `disabled = ["lcsc"]` turns one off. For one run, or
 in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only those and
 `CUTTAPE_CONFIG_DIR` names another folder for config and keys. The MCP server reads them at start.
 
@@ -55,7 +57,7 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 | `cuttape plan NUMBER=QUANTITY ...` | Compares ways to buy a list of parts, by number of shipments and cost. Not with AutomationDirect |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 
-`--from digikey,mouser` or `--from all` chooses suppliers. `--json` prints one JSON document, whose
+`--from mouser,lcsc` or `--from all` chooses suppliers. `--json` prints one JSON document, whose
 fields [model.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/model.py)
 describes. `cuttape --help` lists the exit statuses.
 

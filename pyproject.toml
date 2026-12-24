@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cuttape"
 version = "0.1.0"
-description = "Part lookup at DigiKey and Mouser, as a CLI and an MCP server"
+description = "Part lookup at DigiKey, Mouser and LCSC, as a CLI and an MCP server"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

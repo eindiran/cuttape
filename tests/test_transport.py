@@ -56,7 +56,7 @@ def test_every_request_this_program_can_make() -> None:
         for entry in SUPPLIERS.values()
         for e in sys.modules[entry.client.__module__].Api
     }
-    mouser = "https://api.mouser.com/api/v1"
+    mouser, lcsc = "https://api.mouser.com/api/v1", "https://api.lcsc.com/rest/api/agent"
     digikey = "https://api.digikey.com/products/v4/search"
     assert made == {
         ("read", "POST", "https://api.digikey.com/v1/oauth2/token"),
@@ -74,6 +74,12 @@ def test_every_request_this_program_can_make() -> None:
         ("read", "GET", f"{digikey}/{{number}}/associations"),
         ("read", "POST", f"{mouser}/search/keyword"),
         ("read", "POST", f"{mouser}/search/partnumber"),
+        ("read", "GET", f"{lcsc}/product/v1/keywordsearch"),
+        ("read", "GET", f"{lcsc}/product/v1/productdetails"),
+        ("account", "POST", f"{lcsc}/cart/v1/create"),
+        ("read", "GET", f"{lcsc}/cart/v1/search/product"),
+        ("read", "GET", f"{lcsc}/order/management/v1/search"),
+        ("read", "GET", f"{lcsc}/order/management/v1/search/detail"),
         ("read", "GET", "https://www.automationdirect.com/rest/v1/products/{number}"),
     }
 
