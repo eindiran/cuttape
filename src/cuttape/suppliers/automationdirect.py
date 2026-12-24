@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import numbered, texts
+from cuttape.suppliers.base import Client, numbered, texts
 from cuttape.transport import Effect, Endpoint
 
 if TYPE_CHECKING:
@@ -67,7 +67,7 @@ def classify(response: Response, retry_after_s: float | None) -> SupplierError |
     return SupplierError(codes.get(status, Code.REJECTED), said or f"HTTP {status}", retry_after_s)
 
 
-class AutomationDirect:
+class AutomationDirect(Client):
     """
     Looks parts up at AutomationDirect. Safe to use from several threads.
     """

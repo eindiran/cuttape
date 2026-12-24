@@ -29,6 +29,7 @@ from enum import Enum, StrEnum
 from http import HTTPStatus
 from typing import IO, TYPE_CHECKING, Any, Protocol, override
 
+from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import MAX_WAIT_S
 
@@ -412,6 +413,12 @@ class Transport:
         self._sleep = sleep
         self._now = now
 
+    def calls_left(self) -> tuple[int, int]:
+        """
+        How many calls are left now, and how many are allowed in 24 hours.
+        """
+        return self._limiter.left()
+
     def call(self, endpoint: Endpoint, classify: Classify, **request: Any) -> dict[str, Any]:
         """
         The JSON object an endpoint answers with. An array comes as its `ARRAY_KEY`.
@@ -483,6 +490,12 @@ class Transport:
         except UnreachableError as e:
             return SupplierError(Code.UNAVAILABLE, f"no answer ({e})")
         wait = retry_after_s(response.headers, self._now())
+        left, allowed = (
+            model.count(response.headers.get(f"x-ratelimit-{key}"))
+            for key in ("remaining", "limit")
+        )
+        if left is not None and allowed:
+            self._limiter.told(left, allowed)
         if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
             return SupplierError(Code.UNAVAILABLE, f"HTTP {response.status}", wait)
         if failure := classify(response, wait):

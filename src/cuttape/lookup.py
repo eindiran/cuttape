@@ -127,6 +127,7 @@ def related(client: Any, number: str, kind: model.RelatedKind, limit: int) -> di
         "supplier": client.name,
         "kind": str(kind),
         **dataclasses.asdict(found),
+        "notes": [*found.notes, *client.quota_notes()],
     }
 
 
@@ -159,7 +160,9 @@ def _ask_all(
             matches = ask(client)
         except (SupplierError, OSError) as e:
             return {"supplier": client.name, "error": failure(e)}
-        return {"supplier": client.name, "error": None, **dataclasses.asdict(matches)}
+        answer = {"supplier": client.name, "error": None, **dataclasses.asdict(matches)}
+        answer["notes"] = [*matches.notes, *client.quota_notes()]
+        return answer
 
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
         results = list(pool.map(result, clients))

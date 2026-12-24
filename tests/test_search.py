@@ -1,0 +1,52 @@
+"""
+Searches: categories, what happens when nothing fits, the short results, and the calls left.
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cuttape import lookup
+from cuttape.config import Config
+from cuttape.errors import SupplierError
+from cuttape.state import Limits, RateLimiter
+from cuttape.suppliers import Connect
+from cuttape.transport import Effect, Response
+from fakes import DK_KEYWORD_PATH, Clock, FakeWeb, dk_error, dk_keyword, dk_product
+
+
+def _search(client: Any, keywords: str, **options: Any) -> dict[str, Any]:
+    options.setdefault("in_stock", False)
+    document = lookup.search([client], keywords, 10, **options)
+    return document["results"][0]
+
+
+def test_digikeys_own_count_decides(web: FakeWeb, config: Config, connect: Connect) -> None:
+    config.state_dir.mkdir(parents=True)
+    now = Clock().now()
+    calls = {"calls": [now - 3600] * 1000}
+    (config.state_dir / "digikey_calls.json").write_text(json.dumps(calls), encoding="utf-8")
+
+    def with_left(left: int) -> Response:
+        reply = dk_keyword(dk_product(), total=1)
+        limits = {"x-ratelimit-limit": "1000", "x-ratelimit-remaining": str(left)}
+        return Response(200, limits, reply.body)
+
+    web.on(DK_KEYWORD_PATH, with_left(579), with_left(60), dk_error(429, "Daily Ratelimit"))
+    digikey = connect(config, "digikey", (Effect.READ,))
+    assert _search(digikey, "reg1117")["notes"] == []
+    assert "60 of DigiKey's 1000 calls a day are left" in _search(digikey, "reg1117")["notes"][0]
+    assert _search(digikey, "reg1117")["error"]["code"] == "daily_quota"
+
+
+def test_the_wait_says_how_many_calls_become_free(tmp_path: Path, clock: Clock) -> None:
+    limiter = RateLimiter(tmp_path / "calls.json", Limits(100, 3), now=clock.now, sleep=clock.sleep)
+    for pause in (0, 60, 7200):
+        clock.time += pause
+        limiter.acquire()
+    assert limiter.left() == (0, 3)
+    with pytest.raises(SupplierError, match="2 in the first hour") as failure:
+        limiter.acquire()
+    assert failure.value.retry_after_s == 86400 - 7260

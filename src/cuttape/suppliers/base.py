@@ -17,12 +17,35 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
 
-    from cuttape.transport import Response
+    from cuttape.transport import Response, Transport
 
 
 # Fewer characters begin too many numbers.
 _MIN_START_CHARS = 4
 _MAX_LONGER = 5
+# Below this part of the calls allowed, results say how many are left.
+_FEW_CALLS = 0.1
+
+
+class Client:
+    """
+    What the clients of all suppliers share.
+    """
+
+    label: str
+    _transport: Transport
+
+    def quota_notes(self) -> list[str]:
+        """
+        A warning when few calls are left for the day.
+        """
+        left, allowed = self._transport.calls_left()
+        if left > allowed * _FEW_CALLS:
+            return []
+        return [
+            f"{left} of {self.label}'s {allowed} calls a day are left. Keep them for the parts "
+            "you have chosen."
+        ]
 
 
 @runtime_checkable

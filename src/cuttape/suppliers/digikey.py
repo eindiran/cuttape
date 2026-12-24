@@ -22,6 +22,7 @@ from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits, locked, read_private_json, write_private_json
 from cuttape.suppliers.base import (
+    Client,
     TokenCache,
     linked_files,
     numbered,
@@ -89,8 +90,8 @@ _SUBSCRIPTIONS = {
 }
 _NEED_LOGIN = {Api.LIST_NEW, Api.LIST_ADD, Api.LIST, Api.BARCODE, Api.BARCODE_2D}
 _LOGIN_URL = "https://api.digikey.com/v1/oauth2/authorize"
-# https://developer.digikey.com/documentation, "Rate Limits". cuttape counts all APIs together.
-LIMITS = Limits(per_minute=120, per_day=1000)
+# https://developer.digikey.com/documentation, "Rate Limits". Each API has a count of its own.
+LIMITS = Limits(per_minute=120, per_day=1000, stated=True)
 _MAX_KEYWORD_CHARS = 250
 # The most products one search returns.
 _MAX_PRODUCTS = 50
@@ -200,7 +201,7 @@ def _classify_token(response: Response, retry_after_s: float | None) -> Supplier
     return None
 
 
-class DigiKey:
+class DigiKey(Client):
     """
     Looks parts up at DigiKey. Safe to use from several threads.
     """

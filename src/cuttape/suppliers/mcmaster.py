@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import TokenCache
+from cuttape.suppliers.base import Client, TokenCache
 from cuttape.transport import ARRAY_KEY, Effect, Endpoint, urllib_send
 
 if TYPE_CHECKING:
@@ -126,7 +126,7 @@ class CertificateSend:
         return urllib_send(request, self._context)
 
 
-class McMaster:
+class McMaster(Client):
     """
     Looks parts up at McMaster-Carr. Safe to use from several threads.
     """

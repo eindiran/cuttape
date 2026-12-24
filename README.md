@@ -83,4 +83,4 @@ answer was lost or unclear.
 ## Limits and terms
 
 Calls are counted in `~/.cache/cuttape/` against each supplier's limits, over 24 hours, for this
-machine only.
+machine only. DigiKey states how many calls are left, and that count is used instead.
