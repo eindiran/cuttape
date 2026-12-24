@@ -120,7 +120,22 @@ def test_part_notes(web: FakeWeb, mouser: Mouser, fields: dict[str, Any], notes:
     [
         ({"RawPrice": 0.123, "Price": "$0.12"}, 0.123),
         ({"RawPrice": 0, "Price": "$1,234.50"}, 1234.5),
-        ({"Price": "1.234,50 EUR"}, None),
+        ({"Price": "$1.234", "Currency": "USD"}, 1.234),
+        ({"Price": "1.234,50 EUR", "Currency": "EUR"}, 1234.5),
+        ({"Price": "0,56 €", "Currency": "EUR"}, 0.56),
+        ({"Price": "0,123 €", "Currency": "EUR"}, 0.123),
+        ({"Price": "1\u00a0234,50 zł", "Currency": "PLN"}, 1234.5),
+        ({"Price": "£1,234.50", "Currency": "GBP"}, 1234.5),
+        ({"Price": "CHF 1'234.50", "Currency": "CHF"}, 1234.5),
+        ({"Price": "¥1,200", "Currency": "JPY"}, 1200.0),
+        ({"Price": "¥0.85", "Currency": "JPY"}, 0.85),
+        ({"Price": "₹12,34,567.50", "Currency": "INR"}, 1234567.5),
+        ({"Price": "R$ 1.234,50", "Currency": "BRL"}, 1234.5),
+        ({"Price": "1,234 EUR", "Currency": "EUR"}, None),
+        ({"Price": "$.50"}, None),
+        ({"Price": "-$5.00"}, None),
+        ({"Price": "$1.00 - $2.00"}, None),
+        ({"Price": "Quote"}, None),
     ],
 )
 def test_price(web: FakeWeb, mouser: Mouser, entry: dict[str, Any], price: float | None) -> None:
@@ -272,3 +287,39 @@ def test_order_status(web: FakeWeb, mouser: Mouser) -> None:
     assert (state.lines[0].supplier_part_number, state.lines[0].total) == ("511-A", 5.0)
     with pytest.raises(SupplierError):
         mouser.order("../1")
+
+
+@pytest.mark.parametrize(
+    ("currency", "shown_total", "expected"),
+    [
+        ("EUR", "1.012,99 €", 1012.99),
+        ("EUR", "€1.012,99", 1012.99),
+        ("EUR", "1 012,99 €", 1012.99),
+        ("GBP", "£1,012.99", 1012.99),
+        ("JPY", "¥12,500", 12500.0),
+        ("JPY", "￥1,200", 1200.0),
+        ("JPY", "1.200 JPY", 1200.0),
+        ("KRW", "₩15,000", 15000.0),
+        ("CHF", "CHF 1'012.99", 1012.99),
+        ("CAD", "CA$1,012.99", 1012.99),
+        ("SEK", "1\u00a0012,99 kr.", 1012.99),
+        ("INR", "Rs. 12,34,567.50", 1234567.5),
+        ("USD", 42.5, 42.5),
+        ("EUR", "0,00 €", 0.0),
+        ("EUR", "1,234 €", None),
+        ("EUR", "1.23,45 €", None),
+        ("USD", "12.34 pieces", None),
+    ],
+)
+def test_order_status_non_usd_totals(
+    web: FakeWeb, mouser: Mouser, currency: str, shown_total: Any, expected: float | None
+) -> None:
+    order = {
+        "OrderStatusName": "Shipped",
+        "CurrencyCode": currency,
+        "OrderLines": [],
+        "SummaryDetail": {"OrderTotal": shown_total},
+    }
+    web.on("/orderhistory/webOrderNumber", answer(order))
+    state = mouser.order("12345")
+    assert (state.currency, state.total) == (currency, expected)
