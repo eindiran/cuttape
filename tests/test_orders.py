@@ -111,6 +111,18 @@ def test_a_zero_total_order_is_allowed(web: FakeWeb, client: Any, allowed: Confi
     assert (placed.order_id, placed.total, submitted(web)) == ("781", 0.0, 1)
 
 
+def test_order_currency_guard(web: FakeWeb, client: Any, allowed: Config) -> None:
+    euro_only = dataclasses.replace(allowed, orders=OrderSettings(True, 100, "eur"))
+    web.on(ORDER, order())
+    _, code = orders.preview(client, "key-1", "3", "5:1111")
+    assert "in USD, not EUR" in refused(euro_only, client, code)
+    assert submitted(web) == 0
+    usd_only = dataclasses.replace(allowed, orders=OrderSettings(True, 100, "usd"))
+    web.on(ORDER, order(), order(OrderID="782"))
+    placed = place(usd_only, client, code)
+    assert (placed.order_id, submitted(web)) == ("782", 1)
+
+
 def test_orders_are_off_by_default(web: FakeWeb, client: Any, config: Config) -> None:
     web.on(ORDER, order())
     _, code = orders.preview(client, "key-1", "3", "5:1111")

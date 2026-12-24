@@ -17,6 +17,7 @@ redirect_uri = "https://localhost"  # the OAuth callback of your DigiKey app, fo
 [orders]
 allow = true             # let `cuttape order place` spend money; default: false
 max_total = 200          # refuse a larger order, in the order's currency
+currency = "USD"         # refuse orders in any other currency (optional)
 ```
 
 `CUTTAPE_SUPPLIERS=digikey,mouser` in the environment replaces `suppliers` for one run, and turns
@@ -70,6 +71,7 @@ class OrderSettings:
 
     allow: bool = False
     max_total: float | None = None
+    currency: str | None = None
 
 
 _TABLES = {"digikey": DigiKeySettings, "orders": OrderSettings}
@@ -155,6 +157,14 @@ def _checked(path: Path, table: str, key: str, value: Any) -> Any:
     elif key == "redirect_uri":
         if not isinstance(value, str) or not value.startswith("https://"):
             raise ConfigError(f"{name} must be an https address")
+    elif key == "currency":
+        if (
+            not isinstance(value, str)
+            or len(value) != 3  # noqa: PLR2004 - ISO 4217 code
+            or not value.isalpha()
+            or not value.isascii()
+        ):
+            raise ConfigError(f"{name} must be a 3-letter currency code")
     elif not isinstance(value, str) or not value.isalnum() or not value.isascii():
         raise ConfigError(f"{name} must be a string of letters and digits")
     return value
