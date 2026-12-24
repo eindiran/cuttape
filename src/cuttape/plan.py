@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -116,8 +117,63 @@ def parse(lines: Sequence[str]) -> list[Wanted]:
     return wanted
 
 
+class PlanCancelledError(Exception):
+    """
+    A plan was canceled before all lookups finished.
+    """
+
+
+class _Tracker:
+    """
+    Shared sleep, progress reporting and cancellation state across supplier threads.
+    """
+
+    def __init__(
+        self,
+        total: int,
+        sleep: Callable[[float], None],
+        on_progress: Callable[[int, int, str], None] | None,
+        cancelled: threading.Event | None,
+    ) -> None:
+        self._total = total
+        self._sleep = sleep
+        self._on_progress = on_progress
+        self._cancelled = cancelled
+        self._done = 0
+        self._lock = threading.Lock()
+
+    def check_cancelled(self) -> None:
+        if self._cancelled and self._cancelled.is_set():
+            raise PlanCancelledError
+
+    def wait(self, seconds: float, message: str) -> None:
+        self.check_cancelled()
+        if self._on_progress:
+            with self._lock:
+                done = self._done
+            self._on_progress(done, self._total, message)
+        if self._cancelled and self._sleep is time.sleep:
+            if self._cancelled.wait(seconds):
+                raise PlanCancelledError
+        else:
+            self._sleep(seconds)
+            self.check_cancelled()
+
+    def step(self, message: str) -> None:
+        with self._lock:
+            self._done += 1
+            done = self._done
+        if self._on_progress:
+            self._on_progress(done, self._total, message)
+
+
 def plan(
-    clients: Sequence[Any], wanted: Sequence[Wanted], sleep: Callable[[float], None] = time.sleep
+    clients: Sequence[Any],
+    wanted: Sequence[Wanted],
+    sleep: Callable[[float], None] = time.sleep,
+    *,
+    on_progress: Callable[[int, int, str], None] | None = None,
+    cancelled: threading.Event | None = None,
 ) -> dict[str, Any]:
     """
     The ways to buy the parts from the suppliers, the preferred of which comes first, as a
@@ -128,8 +184,9 @@ def plan(
     wanted = _merged(wanted)
     if not 1 <= len(wanted) <= MAX_PARTS:
         raise SupplierError(Code.INVALID_QUERY, f"a plan takes 1 to {MAX_PARTS} parts")
+    tracker = _Tracker(len(clients) * len(wanted), sleep, on_progress, cancelled)
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
-        answers = list(pool.map(lambda client: _ask(client, wanted, sleep), clients))
+        answers = list(pool.map(lambda client: _ask(client, wanted, tracker), clients))
     currency = _one_currency(answers)
     options = [
         {a.supplier: o for a in answers if isinstance(o := a.parts[i], Option)}
@@ -197,17 +254,19 @@ def _merged(wanted: Iterable[Wanted]) -> list[Wanted]:
     return list(parts.values())
 
 
-def _ask(client: Any, wanted: Sequence[Wanted], sleep: Callable[[float], None]) -> _Answers:
+def _ask(client: Any, wanted: Sequence[Wanted], tracker: _Tracker) -> _Answers:
     answers = _Answers(client.name)
     refused: list[SupplierError] = []
     for part in wanted:
+        tracker.check_cancelled()
         makers: list[str] = []
         answers.makers.append(makers)
         if answers.error:
             answers.parts.append(_NOT_LOOKED_UP)
+            tracker.step(f"{client.name}: skipped {part.part_number}")
             continue
         try:
-            matches = _look_up(client, part.part_number, sleep)
+            matches = _look_up(client, part.part_number, tracker)
         except (SupplierError, OSError) as e:
             if isinstance(e, SupplierError) and e.code in _ABOUT_THE_PART | _MAYBE_ABOUT_THE_PART:
                 answers.parts.append(e.message)
@@ -216,6 +275,7 @@ def _ask(client: Any, wanted: Sequence[Wanted], sleep: Callable[[float], None]) 
             else:
                 answers.error = failure(e)
                 answers.parts.append(_NOT_LOOKED_UP)
+            tracker.step(f"{client.name}: {part.part_number}")
             continue
         answers.retrieved_at = answers.retrieved_at or matches.retrieved_at
         ages = (answers.may_be_stale_hours, matches.may_be_stale_hours)
@@ -228,21 +288,24 @@ def _ask(client: Any, wanted: Sequence[Wanted], sleep: Callable[[float], None]) 
             else:
                 answers.currency = matches.currency
         answers.parts.append(found)
+        tracker.step(f"{client.name}: {part.part_number}")
     if len(refused) == len(wanted):
         answers.error = failure(refused[0])
         answers.parts = [_NOT_LOOKED_UP for _ in wanted]
     return answers
 
 
-def _look_up(client: Any, number: str, sleep: Callable[[float], None]) -> model.Matches:
+def _look_up(client: Any, number: str, tracker: _Tracker) -> model.Matches:
     for _ in range(_TRIES - 1):
+        tracker.check_cancelled()
         try:
             return client.part(number)
         except SupplierError as e:
             wait = e.retry_after_s
             if e.code is not Code.RATE_LIMITED or wait is None or wait > _LONGEST_WAIT_S:
                 raise
-            sleep(wait)
+            tracker.wait(wait, f"Waiting {wait:.0f}s for {client.name} rate limit ({number})")
+    tracker.check_cancelled()
     return client.part(number)
 
 
