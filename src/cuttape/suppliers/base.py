@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
 
+    from cuttape.transport import Response
+
 
 # Fewer characters begin too many numbers.
 _MIN_START_CHARS = 4
@@ -45,6 +47,25 @@ class LooksUp(Protocol):
     def part(self, number: str) -> model.Matches:
         """
         The parts with this manufacturer or supplier number.
+        """
+        ...
+
+
+@runtime_checkable
+class HasFiles(Protocol):
+    """
+    Has datasheets, CAD files or images of a part.
+    """
+
+    def files(self, number: str) -> model.PartFiles:
+        """
+        The files of the one part with this number.
+        """
+        ...
+
+    def fetch(self, file: model.RemoteFile) -> Response:
+        """
+        The content of a file that `files` gave.
         """
         ...
 
@@ -161,3 +182,59 @@ def texts(values: Iterable[Any]) -> list[str]:
     The non-blank strings among `values`.
     """
     return [value for value in map(model.text, values) if value]
+
+
+def linked_files(datasheet: Any, images: Iterable[Any]) -> list[model.RemoteFile]:
+    """
+    The files behind a datasheet link and image links, leaving out what is no web address.
+    """
+    files = [(model.FileKind.DATASHEET, "datasheet", model.url(datasheet))]
+    files += [
+        (model.FileKind.IMAGE, f"image {i}", model.url(link)) for i, link in enumerate(images, 1)
+    ]
+    return [model.RemoteFile(kind, label, address) for kind, label, address in files if address]
+
+
+def part_files(
+    asked: str, notes: list[str], own: Sequence[str], files: list[model.RemoteFile]
+) -> model.PartFiles:
+    """
+    The files of a part that was found for the number `asked`. `notes` are those of
+    `numbered`: with any, the part has another number, and `own` gives it, the supplier's last.
+    """
+    return model.PartFiles(own[-1] if notes and own else asked, notes, files)
+
+
+def one_part[T](
+    parts: Sequence[T],
+    number: str,
+    own: Callable[[T], Sequence[str]],
+    read: Callable[[T], model.Part],
+) -> T:
+    """
+    The only one of `parts`. Raises `SupplierError` for none or several, and then names the
+    numbers that tell them apart, with the manufacturers. `own` gives a part's numbers, the
+    supplier's own last, and `read` converts a part.
+
+    Several listings of one manufacturer's part, such as those of third-party sellers, count
+    as one. The first is taken that the supplier sells itself.
+    """
+    if not parts:
+        raise SupplierError(Code.NOT_FOUND, f'no part is numbered "{number}"')
+    same = {
+        (p.manufacturer, model.literal_key(p.manufacturer_part_number or ""))
+        for p in map(read, parts)
+    }
+    if len(same) > 1 or (len(parts) > 1 and None in {maker for maker, _ in same}):
+        choices = ", ".join(
+            dict.fromkeys(
+                f"{numbers[-1]} ({maker})" if (maker := read(p).manufacturer) else numbers[-1]
+                for p in parts
+                if (numbers := own(p))
+            )
+        )
+        raise SupplierError(
+            Code.INVALID_QUERY,
+            f'{len(parts)} parts are numbered "{number}". Use one of their own numbers: {choices}',
+        )
+    return min(parts, key=lambda p: all(o.marketplace for o in read(p).offers))

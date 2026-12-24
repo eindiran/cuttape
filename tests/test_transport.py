@@ -62,6 +62,7 @@ def test_every_request_this_program_can_make() -> None:
         ("read", "POST", "https://api.digikey.com/v1/oauth2/token"),
         ("read", "POST", f"{digikey}/keyword"),
         ("read", "GET", f"{digikey}/{{number}}/productdetails"),
+        ("read", "GET", f"{digikey}/{{number}}/media"),
         ("read", "POST", f"{mouser}/search/keyword"),
         ("read", "POST", f"{mouser}/search/partnumber"),
     }

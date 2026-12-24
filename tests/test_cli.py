@@ -16,7 +16,8 @@ import pytest
 from cuttape import cli
 from cuttape.config import Config
 from cuttape.errors import ConfigError
-from cuttape.suppliers import Connect
+from cuttape.suppliers import Connect, digikey
+from cuttape.transport import Response
 from fakes import (
     DK_DETAILS_PATH,
     DK_KEYWORD_PATH,
@@ -119,6 +120,19 @@ def test_a_supplier_that_is_off_is_not_contacted(
     assert run(*command.split(), using=only)[0] == 2
     assert web.requests == []
     assert "mouser (Mouser): turned off" in run("suppliers", using=only)[1]
+
+
+def test_an_ambiguous_number_names_the_choices(web: FakeWeb, run: Run) -> None:
+    other = dk_product(
+        ProductUrl="https://x.example/2",
+        ProductVariations=[dk_offer("9-ND", 1)],
+        Manufacturer={"Name": "Other Co"},
+    )
+    web.on(DK_DETAILS_PATH, dk_error(404, "Duplicate Products found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), other))
+    code, out = run("files", "REG1117-33")
+    assert code == 3
+    assert "Use one of their own numbers: 497-1-1-ND (Example Semi), 9-ND (Other Co)" in out
 
 
 def test_part_of_one_manufacturer(web: FakeWeb, run: Run) -> None:
@@ -279,6 +293,28 @@ def test_text_of_a_part_with_nothing_stated(web: FakeWeb, run: Run) -> None:
     assert "\n  unknown\n    unknown\n" in out
 
 
+def test_files_and_download(
+    web: FakeWeb, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(PhotoUrl="https://x.example/p.png")))
+    contents = {"pdf": b"%PDF-1.7", "png": b"<html>robot check"}
+    monkeypatch.setattr(
+        digikey, "fetch_public", lambda url: Response(200, {}, contents[url.rsplit(".", 1)[1]])
+    )
+    assert "datasheet  https://example.com/reg1117.pdf" in run("files", "REG1117-33")[1]
+    argv = ("download", "REG1117-33", "--directory", str(tmp_path), "--json")
+    code, document = run(*argv)
+    assert (code, document["status"]) == (4, "partial")
+    sheet, photo = document["files"]
+    assert Path(sheet["path"]).read_bytes() == b"%PDF-1.7"
+    assert photo["error"]["code"] == "forbidden"
+    code, document = run(*argv, "--kind", "datasheet")
+    assert (code, document["files"][0]["error"]["code"]) == (3, "local_state")
+    assert run(*argv, "--kind", "datasheet", "--replace")[0] == 0
+    code, document = run(*argv, "--kind", "cad")
+    assert (code, document["error"]["code"]) == (3, "not_found")
+
+
 def test_ascii_output_does_not_fail(tmp_path: Path) -> None:
     code = "from cuttape import cli; cli.run = lambda _: print('10 kOhm \u00b11%') or 0; cli.main()"
     done = subprocess.run(
@@ -339,6 +375,7 @@ def test_a_key_that_others_can_read_is_no_missing_key(
         ["search", " "],
         ["search", "x", "--limit", "51"],
         ["part", "x", "--from", "amazon"],
+        ["files", "x", "--from", "digikey,mouser"],
     ],
 )
 def test_bad_command_line(argv: list[str]) -> None:

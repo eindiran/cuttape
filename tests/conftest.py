@@ -15,7 +15,7 @@ from cuttape.state import RateLimiter
 from cuttape.suppliers import SUPPLIERS, Connect
 from cuttape.suppliers.digikey import DigiKey
 from cuttape.transport import Effect, Request, Response, Transport
-from fakes import CLIENT_ID, CLIENT_SECRET, CREDENTIALS, Clock, FakeWeb, token
+from fakes import CLIENT_ID, CLIENT_SECRET, CREDENTIALS, Clock, FakeWeb, dk_error, token
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +42,7 @@ def clock() -> Clock:
 def web() -> FakeWeb:
     fake = FakeWeb()
     fake.on("/v1/oauth2/token", token())
+    fake.on("/media", dk_error(404, "Not Found"))
     return fake
 
 

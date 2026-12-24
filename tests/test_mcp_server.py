@@ -17,8 +17,8 @@ from mcp import Client
 from cuttape.config import Config
 from cuttape.errors import ConfigError
 from cuttape.mcp_server import build
-from cuttape.suppliers import Connect
-from cuttape.transport import Effect
+from cuttape.suppliers import Connect, digikey
+from cuttape.transport import Effect, Response
 from fakes import (
     DK_DETAILS_PATH,
     DK_KEYWORD_PATH,
@@ -56,10 +56,12 @@ def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect
     assert set(tools) == {
         "search_parts",
         "get_part",
+        "list_files",
+        "download_file",
     }
     assert set(allowed) == {(Effect.READ,)}
     assert all(t.input_schema["additionalProperties"] is False for t in tools.values())
-    assert all(t.annotations.read_only_hint for t in tools.values())
+    assert [n for n, t in tools.items() if not t.annotations.read_only_hint] == ["download_file"]
 
 
 def test_agents_learn_the_ranking_and_what_is_off(config: Config, connect: Connect) -> None:
@@ -126,6 +128,26 @@ def test_partial_failure(web: FakeWeb, config: Config, connect: Connect) -> None
     assert document["status"] == "partial"
     assert document["results"][0]["error"]["code"] == "unavailable"
     assert document["results"][1]["parts"]
+
+
+def test_download_file(
+    web: FakeWeb,
+    config: Config,
+    connect: Connect,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    monkeypatch.setattr(digikey, "fetch_public", lambda _: Response(200, {}, b"%PDF-1.7"))
+    asked = {"part_number": "REG1117-33", "supplier": "digikey"}
+    listed = _call(config, connect, "list_files", asked).structured_content
+    assert [f["kind"] for f in listed["files"]] == ["datasheet"]
+    wanted = {**asked, "kind": "datasheet", "directory": str(tmp_path)}
+    document = _call(config, connect, "download_file", wanted).structured_content
+    assert Path(document["path"]).read_bytes() == b"%PDF-1.7"
+    again = _call(config, connect, "download_file", wanted).structured_content
+    assert again["error"]["code"] == "local_state"
+    assert _call(config, connect, "download_file", {**wanted, "directory": "here"}).is_error
 
 
 def test_bad_arguments_are_tool_errors(web: FakeWeb, config: Config, connect: Connect) -> None:

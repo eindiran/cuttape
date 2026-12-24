@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import numbered, texts
-from cuttape.transport import Effect, Endpoint
+from cuttape.suppliers.base import linked_files, numbered, one_part, part_files, texts
+from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -157,6 +157,25 @@ class Mouser:
         """
         found, notes = self._numbered(number)
         return self._matches(found, len(found), notes)
+
+    def files(self, number: str) -> model.PartFiles:
+        """
+        The files of the one part with this number.
+        """
+        found, notes = self._numbered(number)
+        product = one_part(found, number, _numbers, _part)
+        return part_files(
+            number,
+            notes,
+            _numbers(product),
+            linked_files(product.get("DataSheetUrl"), [product.get("ImagePath")]),
+        )
+
+    def fetch(self, file: model.RemoteFile) -> Response:
+        """
+        The content of a file that `files` gave.
+        """
+        return fetch_public(file.url or "")
 
     def _numbered(self, number: str) -> tuple[list[dict[str, Any]], list[str]]:
         number = _plain(number)

@@ -1,5 +1,5 @@
 """
-MCP server for AI agents (`cuttape mcp`): lookups at all suppliers.
+MCP server for AI agents (`cuttape mcp`): lookups at all suppliers and downloads.
 
 It can neither fill carts nor order: its clients are made for reading only. The annotations
 of the tools are evaluated when `build` runs, since the suppliers on offer depend on the
@@ -8,6 +8,7 @@ config, so this module does without `from __future__ import annotations`.
 
 from collections.abc import Mapping, Sequence
 from importlib.metadata import version
+from pathlib import Path
 from typing import Annotated, Any, Literal, override
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -15,16 +16,18 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import Field
 
-from cuttape import lookup, suppliers
+from cuttape import files, lookup, suppliers
 from cuttape.config import Config
-from cuttape.errors import ConfigError
+from cuttape.errors import ConfigError, SupplierError
+from cuttape.model import FileKind
 from cuttape.suppliers import SUPPLIERS, Connect
 from cuttape.transport import Effect
 
 # Some clients cut this at 2048 characters, with the suppliers filled in. What is about one tool
 # is in the description of that tool.
 _INSTRUCTIONS = """\
-Looks up electronic and mechanical parts at several suppliers. It cannot order anything.
+Looks up electronic and mechanical parts at several suppliers and downloads their files. It
+cannot order anything.
 
 {suppliers}
 
@@ -51,6 +54,7 @@ _BY_OFFER = "take a part from the supplier with the better offer."
 _OFF = "Turned off by the user. Propose nothing from there, and do not get its data in another way."
 _NO_KEYS = "Keys are missing."
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+_SAVE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
 
 
 class _StrictServer(MCPServer):
@@ -149,6 +153,7 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
         raise ConfigError("no supplier is left for agents: see `cuttape suppliers`")
     default = [n for n in config.suppliers if n in names] or names[:1]
     clients = {name: connect(config, name, (Effect.READ,)) for name in names}
+    with_files = [n for n in names if n in suppliers.having("files")]
     choosing = _BY_RANK if _preferred(config, names) else _BY_OFFER
     instructions = _INSTRUCTIONS.format(suppliers=_choice(config, names), choosing=choosing)
     server = _StrictServer(instructions, _not_offered(config, names))
@@ -156,6 +161,10 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
     Several = Annotated[  # noqa: N806 - a type
         list[Literal[*names]] | None,  # ty: ignore[invalid-type-form]
         Field(description=f"Who to ask. Default: {', '.join(default)}.", min_length=1),
+    ]
+    One = Annotated[  # noqa: N806 - a type
+        Literal[*with_files or names],  # ty: ignore[invalid-type-form]
+        Field(description="The supplier that has the part."),
     ]
     Number = Annotated[  # noqa: N806 - a type
         str, Field(description="The whole manufacturer or supplier number.", pattern=r"\S")
@@ -228,6 +237,57 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
             (manufacturer or "").strip() or None,
         )
 
-    for tool in (search_parts, get_part):
-        server.add_tool(tool, annotations=_READ)
+    def list_files(part_number: Number, supplier: One) -> dict[str, Any]:
+        """
+        List the datasheets, CAD files and images a supplier has for one part.
+        """
+        try:
+            found = clients[supplier].files(part_number.strip())
+        except (SupplierError, OSError) as e:
+            return {"status": "failed", "error": lookup.failure(e)}
+        return {"status": "ok", "error": None, **files.listing(found)}
+
+    def download_file(
+        part_number: Number,
+        supplier: One,
+        kind: Annotated[FileKind, Field(description="What to download.")],
+        directory: Annotated[
+            str, Field(description="Absolute path of an existing directory to save to.")
+        ],
+        label_contains: Annotated[
+            str | None,
+            Field(description='Which one, when list_files shows several of a kind: "step".'),
+        ] = None,
+    ) -> dict[str, Any]:
+        """
+        Save one datasheet, CAD file or image of a part and return its path. An existing file
+        is never replaced.
+        """
+        target = Path(directory)
+        if not target.is_absolute():
+            raise ToolError(f"{directory!r} is not an absolute path")
+        client, number = clients[supplier], part_number.strip()
+        try:
+            part = client.files(number)
+            found = files.chosen(part.files, kind, label_contains)
+            path = files.save(client, part.number, found[0], target)
+        except (SupplierError, OSError) as e:
+            return {"status": "failed", "error": lookup.failure(e)}
+        others = [f.label for f in found[1:]]
+        return {
+            "status": "ok",
+            "error": None,
+            "path": str(path),
+            "notes": part.notes,
+            "not_downloaded": others,
+        }
+
+    for tool, able, annotations in (
+        (search_parts, names, _READ),
+        (get_part, names, _READ),
+        (list_files, with_files, _READ),
+        (download_file, with_files, _SAVE),
+    ):
+        if able:
+            server.add_tool(tool, annotations=annotations)
     return server
