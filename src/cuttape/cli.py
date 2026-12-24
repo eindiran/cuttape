@@ -15,7 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cuttape import files, lookup, render, suppliers
+from cuttape import files, lookup, plan, render, suppliers
 from cuttape.config import load_config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.lookup import Status
@@ -87,6 +87,17 @@ def _part(args: argparse.Namespace, config: Config, connect: Connect) -> dict[st
     others = [n for n in suppliers.enabled(config) if n not in names and suppliers.ready(config, n)]
     clients = [connect(config, n, (Effect.READ,)) for n in names]
     return lookup.part(clients, args.query, others, args.manufacturer)
+
+
+def _plan(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    if args.suppliers and args.suppliers != [_ALL]:
+        names = suppliers.allowed(config, args.suppliers)
+    else:
+        names = [n for n in suppliers.enabled(config) if suppliers.ready(config, n)]
+    if not names:
+        raise ConfigError("no supplier is set up: see `cuttape suppliers`")
+    wanted = plan.parse(args.lines)
+    return plan.plan([connect(config, n, (Effect.READ,)) for n in names], wanted)
 
 
 def _asked(args: argparse.Namespace, config: Config) -> list[str]:
@@ -224,6 +235,27 @@ def _parser() -> argparse.ArgumentParser:
         type=_text,
         metavar="NAME",
         help="leave out other manufacturers' parts with this number",
+    )
+
+    planned = add(
+        commands,
+        "plan",
+        "compare ways to buy a list of parts with few orders or at low cost",
+        _plan,
+        render.plan,
+    )
+    planned.add_argument(
+        "--from",
+        dest="suppliers",
+        type=_several,
+        metavar="SUPPLIER[,...]",
+        help=f"some of {', '.join(SUPPLIERS)} (default: all that are on and set up)",
+    )
+    planned.add_argument(
+        "lines",
+        nargs="+",
+        metavar="NUMBER=QUANTITY[:MANUFACTURER]",
+        help='all pieces to buy, such as "BSS138=20:onsemi"',
     )
 
     links = single("related", required=False, help_text="default: digikey")
