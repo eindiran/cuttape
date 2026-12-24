@@ -78,7 +78,7 @@ describes. `cuttape --help` lists the exit statuses.
 that order. `order place` refuses unless the user has set `allow = true` under `[orders]` in the
 config, the total is within `max_total` if that is set, and nothing has changed since the preview. A cart is
 ordered once: `~/.local/share/cuttape/ordered` has a mark for it, which also stays when the
-answer was lost or unclear. The MCP server cannot order.
+answer was lost or unclear.
 
 ## Limits and terms
 
