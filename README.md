@@ -44,7 +44,7 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 | Command | Does |
 | --- | --- |
 | `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock` |
-| `cuttape part NUMBER` | Looks up one manufacturer or supplier number |
+| `cuttape part NUMBER` | Looks up one manufacturer or supplier number. `--manufacturer NAME` |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 
 `--from digikey,mouser` or `--from all` chooses suppliers. `--json` prints one JSON document, whose

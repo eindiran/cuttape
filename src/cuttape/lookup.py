@@ -5,6 +5,8 @@ One query at one or more suppliers, and the document the CLI and the MCP tools r
 from __future__ import annotations
 
 import dataclasses
+import re
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -17,6 +19,12 @@ if TYPE_CHECKING:
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
+# How suppliers write sizes and values. DigiKey finds "6.00mm" but not "6mm".
+WORDING = 'M3X0.5, 6.00mm, 0.236", 0.1uF, 10 kOhms, 700 mA'
+
+
+# Words of a search that say nothing about a part.
+_FILLERS = {"a", "and", "for", "in", "of", "or", "the", "to", "with"}
 
 
 class Status(StrEnum):
@@ -48,23 +56,56 @@ def search(
     document = _ask_all(clients, keywords, ask)
     for result in document["results"]:
         if result["error"] is None:
-            result["notes"] += _search_notes(result, limit, in_stock=in_stock)
+            missing = _missing_words(keywords, result["parts"])
+            result["notes"] += _search_notes(result, limit, missing, in_stock=in_stock)
     return document
 
 
-def part(clients: Sequence[Any], number: str, others: Sequence[str] = ()) -> dict[str, Any]:
+def part(
+    clients: Sequence[Any],
+    number: str,
+    others: Sequence[str] = (),
+    manufacturer: str | None = None,
+) -> dict[str, Any]:
     """
-    An exact part number lookup as a JSON document. `others` are suppliers that could have
-    been asked too.
+    An exact part number lookup as a JSON document, of one manufacturer if it is given.
+    `others` are suppliers that could have been asked too.
     """
-    document = _ask_all(clients, number, lambda c: suppliers.need(c, "part").part(number))
+    left_out: list[str] = []
+
+    def ask(client: Any) -> model.Matches:
+        matches = suppliers.need(client, "part").part(number)
+        left_out.extend(m for m in model.makers(matches.parts) if manufacturer)
+        return _only_by(manufacturer, matches)
+
+    document = _ask_all(clients, number, ask)
     if document["status"] == Status.NO_MATCH:
         also = f" Not asked: {', '.join(others)}." if others else ""
-        document["hint"] = (
-            f"No supplier asked has this number.{also} Or search by keywords, with the start of "
-            "the number or a description."
-        )
+        if left_out:
+            names = ", ".join(sorted(model.different_makers(left_out)))
+            document["hint"] = (
+                f'No supplier asked names "{manufacturer}" as the maker of this number, but these: '
+                f"{names}. If one of them is the one you mean, use that name.{also}"
+            )
+        else:
+            document["hint"] = (
+                f"No supplier asked has this number.{also} Or search by keywords, with the start "
+                "of the number or a description."
+            )
     return document
+
+
+def _only_by(manufacturer: str | None, matches: model.Matches) -> model.Matches:
+    """
+    The matches without those another manufacturer makes, and with a note that names these.
+    """
+    kept = [p for p in matches.parts if model.made_by(p, manufacturer)]
+    notes = list(matches.notes)
+    if others := model.makers(p for p in matches.parts if p not in kept):
+        notes.append(f'Not by "{manufacturer}", so left out: the parts of {", ".join(others)}.')
+    if manufacturer and any(p.manufacturer is None for p in kept):
+        notes.append(f'The manufacturer is not stated: check that it is "{manufacturer}".')
+    return dataclasses.replace(matches, total_matches=len(kept), notes=notes, parts=kept)
 
 
 def failure(error: Exception) -> dict[str, Any]:
@@ -112,10 +153,87 @@ def _status(results: Sequence[dict[str, Any]]) -> Status:
     return Status.FOUND if any(r["parts"] for r in answered) else Status.NO_MATCH
 
 
-def _search_notes(result: dict[str, Any], limit: int, *, in_stock: bool) -> list[str]:
+def _missing_words(keywords: str, parts: Sequence[dict[str, Any]]) -> list[str]:
     """
-    What to do about a search that found nothing or more than it shows.
+    The words of a search that no part has in its manufacturer, number or description.
+
+    Suppliers return such parts too: Mouser when only some words fit, and DigiKey when a word
+    is inside one of its own order numbers.
     """
+    shown = [
+        " ".join(
+            part[key] or "" for key in ("manufacturer", "manufacturer_part_number", "description")
+        )
+        for part in parts
+    ]
+    own = {_spelling(o["supplier_part_number"] or "") for p in parts for o in p["offers"]}
+    return [
+        word
+        for word in dict.fromkeys(keywords.split())
+        if parts
+        and word.casefold() not in _FILLERS
+        and _spelling(word) not in own
+        and not any(_has(text, word) for text in shown)
+    ]
+
+
+def _has(text: str, word: str) -> bool:
+    """
+    Whether a text has a word in any spelling. One that begins with a digit is a value or a
+    size, so it does not count inside a longer one: "5V" is not in "15V", nor "1uF" in "0.1uF".
+    """
+    if not word[:1].isdigit():
+        return any(form in _spelling(text) for form in _forms(_spelling(word)))
+    runs = re.findall(r"[\d.]+|[^\W\d_]+", _symbols(word))
+    pattern = r"[\W_]*".join(map(re.escape, runs))
+    return re.search(rf"(?<![\d.]){pattern}", _symbols(text)) is not None
+
+
+def _forms(word: str) -> list[str]:
+    """
+    A word and what it can be the plural of: "switches", "batteries", "pulleys".
+    """
+    forms = [word]
+    for ending, singular in (("s", ""), ("es", ""), ("ies", "y")):
+        if re.search(rf"[a-z]{{3}}{ending}$", word):
+            forms.append(word.removesuffix(ending) + singular)
+    return forms
+
+
+def _spelling(text: str) -> str:
+    """
+    What spellings of a word share.
+    """
+    return model.loose_key(_symbols(text))
+
+
+def _symbols(text: str) -> str:
+    """
+    `text` in lower case, with "u" for the micro sign and "ohm" for the ohm sign.
+    """
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return folded.replace("\N{GREEK SMALL LETTER MU}", "u").replace(
+        "\N{GREEK SMALL LETTER OMEGA}", "ohm"
+    )
+
+
+def _search_notes(
+    result: dict[str, Any], limit: int, missing: Sequence[str], *, in_stock: bool
+) -> list[str]:
+    """
+    What to do about a search that found nothing, something else, or more than it shows.
+    `missing` are the words that no part shown has.
+    """
+    loose = []
+    if missing:
+        words = ", ".join(f'"{word}"' for word in missing)
+        # Only what has a digit can be a size or a value.
+        has_value = any(re.search(r"\d", word) for word in missing)
+        advice = f", or write sizes and values the way suppliers do: {WORDING}" if has_value else ""
+        loose = [
+            f"In no number or description shown: {words}. These can be other kinds of parts. "
+            f"Try fewer or other words{advice}."
+        ]
     shown, total = len(result["parts"]), result["total_matches"]
     count = f"Only {shown} of {total}" if total is not None else f"Only the first {shown}"
     if not shown and in_stock and total is None:
@@ -127,16 +245,19 @@ def _search_notes(result: dict[str, Any], limit: int, *, in_stock: bool) -> list
         )
     elif not shown:
         note = (
-            "Nothing fits every word. Use fewer words, or write sizes and values the way "
-            "suppliers do: M3X0.5, 0.1uF, 10 kOhms."
+            "Nothing fits every word, which does not prove that the supplier has no such part. "
+            f"Use fewer words, or write sizes and values the way suppliers do: {WORDING}."
         )
     elif total is not None and total <= max(shown, limit if shown < limit else 0):
         # All are here, apart from those the in-stock filter took away.
-        return []
+        return loose
     elif shown < limit:
         note = "There can be more matches in stock. Raise the limit or add words."
     elif total is not None and total <= MAX_LIMIT:
         note = f"{count} matches are shown. Raise the limit to {total} to see all."
+    elif missing:
+        # More words would not help.
+        return loose
     else:
         note = f"{count} matches are shown. Add words to narrow the search."
-    return [note]
+    return [*loose, note]

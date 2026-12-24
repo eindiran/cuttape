@@ -11,7 +11,10 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 class PriceBreak(NamedTuple):
@@ -79,6 +82,48 @@ class Matches:
     # What the user should know about how the answer came about.
     notes: list[str]
     parts: list[Part]
+
+
+def makers(parts: Iterable[Part]) -> list[str]:
+    """
+    The distinct manufacturers of parts, without those that are not stated.
+    """
+    return list(dict.fromkeys(p.manufacturer for p in parts if p.manufacturer))
+
+
+def made_by(part: Part, manufacturer: str | None) -> bool:
+    """
+    Whether a part can be by this manufacturer. An unknown one is not ruled out.
+    """
+    return not manufacturer or not part.manufacturer or same_maker(manufacturer, part.manufacturer)
+
+
+def same_maker(one: str, other: str) -> bool:
+    """
+    Whether two names agree as far as they go: "Vishay" is "Vishay / Dale" too. Whole words
+    count, since "onsemi" is also in "Anbon Semiconductor".
+    """
+    first, second = (f" {' '.join(_words(name))} " for name in (one, other))
+    return first in second or second in first
+
+
+def different_makers(names: Iterable[str]) -> list[str]:
+    """
+    `names` without those that can be one company with a name before them.
+    """
+    kept: list[str] = []
+    for name in names:
+        if not any(same_maker(name, k) for k in kept):
+            kept.append(name)
+    return kept
+
+
+def _words(name: str) -> list[str]:
+    """
+    The words of a name without case and accents.
+    """
+    plain = unicodedata.normalize("NFKD", name)
+    return re.findall(r"\w+", "".join(c for c in plain if not unicodedata.combining(c)).casefold())
 
 
 def timestamp(now: float) -> str:

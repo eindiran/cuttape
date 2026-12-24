@@ -121,6 +121,24 @@ def test_a_supplier_that_is_off_is_not_contacted(
     assert "mouser (Mouser): turned off" in run("suppliers", using=only)[1]
 
 
+def test_part_of_one_manufacturer(web: FakeWeb, run: Run) -> None:
+    web.on(MOUSER, found(product(), product(Manufacturer="Other Co")))
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(Manufacturer=None)))
+    asked = ("part", "REG1117-33", "--from", "mouser,digikey", "--json", "--manufacturer")
+    code, document = run(*asked, "example")
+    mouser, other = document["results"]
+    assert (code, mouser["total_matches"]) == (0, 1)
+    assert [p["manufacturer"] for p in mouser["parts"]] == ["Example Semi"]
+    assert mouser["notes"] == ['Not by "example", so left out: the parts of Other Co.']
+    assert len(other["parts"]) == 1
+    assert "The manufacturer is not stated" in other["notes"][-1]
+    code, document = run("part", "REG1117-33", "--from", "mouser", "--json", "--manufacturer", "x")
+    assert (code, document["results"][0]["parts"]) == (1, [])
+    assert "but these: Example Semi, Other Co. If one of them" in document["hint"]
+    assert "keywords" not in document["hint"]
+    assert "Example Semi, Other Co" in document["results"][0]["notes"][0]
+
+
 def test_one_failure_keeps_the_other_answers(web: FakeWeb, run: Run) -> None:
     web.on(DK_DETAILS_PATH, answer({}, 500))
     web.on(MOUSER, found(product()))
@@ -151,6 +169,41 @@ def test_search_says_when_matches_are_left_out(
     assert (note in notes[0]) if note else notes == []
 
 
+@pytest.mark.parametrize(
+    ("query", "missing"),
+    [
+        ("timing pulleys reg", '"timing", "pulleys".'),
+        ("61806", '"61806".'),
+        # Spelled otherwise, a plural, and the supplier's own number.
+        ("0.1uF CAPACITORS x7r", None),
+        ("switches batteries", None),
+        ("capacitor with x7r", None),
+        # A value inside a longer one is another value.
+        ("1uF 6V 50V 0603", '"1uF", "6V".'),
+        ("10kohm 100 ohm", '"100".'),
+        ("296-18066-2-ND", None),
+    ],
+)
+def test_search_says_which_words_nothing_shown_has(
+    web: FakeWeb, run: Run, query: str, missing: str | None
+) -> None:
+    shown = dk_product(
+        Description={
+            "ProductDescription": "0.1 \N{MICRO SIGN}F Ceramic Capacitor X7R Switch Battery",
+            "DetailedDescription": "16V 50 V 10 k\N{OHM SIGN} 10 0603",
+        },
+        ProductVariations=[dk_offer("296-18066-2-ND", 5)],
+    )
+    web.on(DK_KEYWORD_PATH, dk_keyword(shown, total=6463))
+    (note,) = run("search", query, "--limit", "1", "--json")[1]["results"][0]["notes"]
+    if missing:
+        assert f"In no number or description shown: {missing}" in note
+        assert "Add words" not in note
+        assert ("6.00mm" in note) is any(c.isdigit() for c in missing)
+    else:
+        assert "Add words" in note
+
+
 def test_filtered_pages_do_not_claim_to_be_complete(web: FakeWeb, run: Run) -> None:
     # The filter is not documented to cover exact matches.
     sold_out = [
@@ -168,7 +221,7 @@ def test_empty_searches_say_what_to_try(web: FakeWeb, run: Run) -> None:
     web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
     tip = run("search", "GT2 belt 400mm")[1]
     assert "ewer words" in tip
-    assert "M3X0.5" in tip
+    assert "6.00mm" in tip
     out = run("search", "TPHR6503PL1,LQ", "--in-stock")[1]
     assert "without the in-stock filter" in out
     assert "fewer words" not in out

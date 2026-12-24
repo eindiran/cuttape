@@ -82,7 +82,7 @@ def _part(args: argparse.Namespace, config: Config, connect: Connect) -> dict[st
     names = _asked(args, config)
     others = [n for n in suppliers.enabled(config) if n not in names and suppliers.ready(config, n)]
     clients = [connect(config, n, (Effect.READ,)) for n in names]
-    return lookup.part(clients, args.query, others)
+    return lookup.part(clients, args.query, others, args.manufacturer)
 
 
 def _asked(args: argparse.Namespace, config: Config) -> list[str]:
@@ -136,7 +136,12 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     search = add(commands, "search", "search by keywords", _search, render.lookup, several)
-    search.add_argument("query", type=_text, metavar="KEYWORDS")
+    search.add_argument(
+        "query",
+        type=_text,
+        metavar="KEYWORDS",
+        help=f"sizes and values the way suppliers write them: {lookup.WORDING}",
+    )
     search.add_argument(
         "--limit",
         type=_limit,
@@ -144,7 +149,14 @@ def _parser() -> argparse.ArgumentParser:
         help=f"most parts per supplier, up to {lookup.MAX_LIMIT} (default: {lookup.DEFAULT_LIMIT})",
     )
     search.add_argument("--in-stock", action="store_true", help="only parts in stock")
-    add(commands, "part", "look up one part number", _part, render.lookup, several, number)
+    part = add(commands, "part", "look up one part number", _part, render.lookup, several, number)
+    part.add_argument(
+        "--manufacturer",
+        type=_text,
+        metavar="NAME",
+        help="leave out other manufacturers' parts with this number",
+    )
+
     add(
         commands,
         "suppliers",
