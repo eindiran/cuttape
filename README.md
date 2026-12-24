@@ -84,11 +84,3 @@ answer was lost or unclear.
 
 Calls are counted in `~/.cache/cuttape/` against each supplier's limits, over 24 hours, for this
 machine only.
-
-## Development
-
-```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]' && pre-commit install
-.venv/bin/pytest
-git ls-files --cached --others --exclude-standard -z | xargs -0 pre-commit run --files
-```
