@@ -253,12 +253,14 @@ class Mouser(Client):
         answer = self._order_call(Api.ORDER_OPTIONS, body={"OrderInitialize": {"CartKey": cart_id}})
         options = _checked(answer.get("OrderInitialize"))
         shipping = [
-            model.Choice(str(m.get("Code")), str(m.get("Method")), model.money(m.get("Rate")))
+            choice
             for m in model.mappings(model.mapping(options.get("Shipping")).get("Methods"))
+            if (choice := _shipping_choice(m)) is not None
         ]
         payment = [
-            model.Choice(_payment_code(p), _payment_name(p), None)
+            choice
             for p in model.mappings(model.mapping(options.get("Payment")).get("PaymentTypes"))
+            if (choice := _payment_choice(p)) is not None
         ]
         return shipping, payment
 
@@ -585,14 +587,21 @@ def _cart(answer: dict[str, Any]) -> model.Cart:
     )
 
 
-def _payment_code(payment: dict[str, Any]) -> str:
-    card = model.text(payment.get("CreditCardLastFourDigits"))
-    return f"{payment.get('Method')}:{card}" if card else str(payment.get("Method"))
+def _shipping_choice(method: dict[str, Any]) -> model.Choice | None:
+    code, name = model.count(method.get("Code")), model.text(method.get("Method"))
+    if code is None or not name:
+        return None
+    return model.Choice(str(code), name, model.money(method.get("Rate")))
 
 
-def _payment_name(payment: dict[str, Any]) -> str:
+def _payment_choice(payment: dict[str, Any]) -> model.Choice | None:
+    method, name = model.count(payment.get("Method")), model.text(payment.get("Name"))
+    if method is None or not name:
+        return None
     card = model.text(payment.get("CreditCardLastFourDigits"))
-    return f"{payment.get('Name')} ending {card}" if card else str(payment.get("Name"))
+    code = f"{method}:{card}" if card else str(method)
+    label = f"{name} ending {card}" if card else name
+    return model.Choice(code, label, None)
 
 
 def _address(value: Any) -> str | None:
