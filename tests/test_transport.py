@@ -67,6 +67,7 @@ def test_every_request_this_program_can_make() -> None:
         ("read", "GET", f"{digikey}/{{number}}/associations"),
         ("read", "POST", f"{mouser}/search/keyword"),
         ("read", "POST", f"{mouser}/search/partnumber"),
+        ("read", "GET", "https://www.automationdirect.com/rest/v1/products/{number}"),
     }
 
 

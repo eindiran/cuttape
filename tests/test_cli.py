@@ -30,6 +30,7 @@ from fakes import (
     dk_offer,
     dk_product,
 )
+from test_automationdirect import FILLER
 from test_mouser import found, product
 
 MOUSER = "/search/partnumber"
@@ -77,30 +78,47 @@ def test_no_match_suggests_a_search(web: FakeWeb, run: Run) -> None:
     code, document = run("part", "nothing", "--json")
     assert (code, document["status"]) == (1, "no_match")
     assert "Or search by keywords" in document["hint"]
-    assert "Not asked: mouser." in document["hint"]
+    assert "Not asked: mouser, automationdirect." in document["hint"]
 
 
 def test_all_means_all_that_are_set_up(web: FakeWeb, run: Run, config: Config) -> None:
     (config.config_dir / "mouser_api_key").unlink()
     web.on(DK_DETAILS_PATH, dk_details())
+    web.on("/products/REG1117-33", answer({"message": "Product not found"}, 404))
     code, document = run("part", "REG1117-33", "--from", "all", "--json")
     assert code == 0
-    assert [r["supplier"] for r in document["results"]] == ["digikey"]
+    names = ["digikey", "automationdirect"]
+    assert [r["supplier"] for r in document["results"]] == names
+
+
+def test_a_default_supplier_without_search_is_left_out(
+    web: FakeWeb, run: Run, config: Config
+) -> None:
+    web.on("/search/keyword", found(product()))
+    chosen = dataclasses.replace(config, suppliers=("automationdirect", "mouser"))
+    code, document = run("search", "reg1117", "--json", using=chosen)
+    assert (code, [r["supplier"] for r in document["results"]]) == (0, ["mouser"])
+    alone = dataclasses.replace(config, suppliers=("automationdirect",))
+    code, out = run("search", "reg1117", using=alone)
+    assert code == 3
+    assert "AutomationDirect has no search here" in out
 
 
 def test_all_asks_the_preferred_first_and_none_that_is_off(
     web: FakeWeb, run: Run, config: Config
 ) -> None:
     web.on(MOUSER, found())
-    web.on(DK_DETAILS_PATH, dk_error(404, "Not found"))
-    web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
-    chosen = dataclasses.replace(config, suppliers=("mouser",))
+    web.on("/products/x-1", answer({"message": "Product not found"}, 404))
+    chosen = dataclasses.replace(
+        config,
+        suppliers=("automationdirect", "digikey"),
+        disabled=("digikey",),
+    )
     _, document = run("part", "x-1", "--from", "all", "--json", using=chosen)
-    assert [r["supplier"] for r in document["results"]] == ["mouser", "digikey"]
-    chosen = dataclasses.replace(chosen, disabled=("digikey",))
-    _, document = run("part", "x-1", "--from", "all", "--json", using=chosen)
-    assert [r["supplier"] for r in document["results"]] == ["mouser"]
-    assert "Not asked" not in document["hint"]
+    assert [r["supplier"] for r in document["results"]] == ["automationdirect", "mouser"]
+    _, document = run("part", "x-1", "--json", using=chosen)
+    assert [r["supplier"] for r in document["results"]] == ["automationdirect"]
+    assert "Not asked: mouser." in document["hint"]
 
 
 @pytest.mark.parametrize(
@@ -138,8 +156,9 @@ def test_an_ambiguous_number_names_the_choices(web: FakeWeb, run: Run) -> None:
 
 def test_part_of_one_manufacturer(web: FakeWeb, run: Run) -> None:
     web.on(MOUSER, found(product(), product(Manufacturer="Other Co")))
-    web.on(DK_DETAILS_PATH, dk_details(dk_product(Manufacturer=None)))
-    asked = ("part", "REG1117-33", "--from", "mouser,digikey", "--json", "--manufacturer")
+    unbranded = {**FILLER, "sku": "REG1117-33", "part_number": "REG1117-33", "brand": ""}
+    web.on("/products/REG1117-33", answer(unbranded))
+    asked = ("part", "REG1117-33", "--from", "mouser,automationdirect", "--json", "--manufacturer")
     code, document = run(*asked, "example")
     mouser, other = document["results"]
     assert (code, mouser["total_matches"]) == (0, 1)
@@ -163,6 +182,12 @@ def test_one_failure_keeps_the_other_answers(web: FakeWeb, run: Run) -> None:
     assert failed["error"]["code"] == "unavailable"
     assert "parts" not in failed
     assert answered["parts"]
+
+
+def test_a_supplier_without_search_says_who_has_it(run: Run) -> None:
+    code, out = run("search", "bolt", "--from", "automationdirect")
+    assert code == 3
+    assert "AutomationDirect has no search here. These have: digikey, mouser" in out
 
 
 @pytest.mark.parametrize(
@@ -376,6 +401,7 @@ def test_suppliers(run: Run, config: Config) -> None:
     assert code == 0
     assert entries["digikey"]["asked_by_default"]
     assert not entries["mouser"]["ready"]
+    assert entries["automationdirect"]["features"] == ["part"]
     assert "needs mouser_api_key" in run("suppliers")[1]
 
 
@@ -387,6 +413,7 @@ def test_a_key_that_others_can_read_is_no_missing_key(
     assert "mouser (Mouser): not usable" in out
     assert "problem: other users can access" in out
     # It is asked, so that the reason shows.
+    web.on("/products/REG1117-33", answer({"message": "Product not found"}, 404))
     web.on(DK_DETAILS_PATH, dk_details())
     code, out = run("part", "REG1117-33", "--from", "all")
     assert code == 4
@@ -400,7 +427,7 @@ def test_a_key_that_others_can_read_is_no_missing_key(
         ["search", " "],
         ["search", "x", "--limit", "51"],
         ["part", "x", "--from", "amazon"],
-        ["files", "x", "--from", "digikey,mouser"],
+        ["files", "x", "--from", "automationdirect"],
     ],
 )
 def test_bad_command_line(argv: list[str]) -> None:

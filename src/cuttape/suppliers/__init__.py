@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape.config import ONLY_VARIABLE
 from cuttape.errors import Code, ConfigError, SupplierError
 from cuttape.state import Limits, RateLimiter
-from cuttape.suppliers import base, digikey, mouser
+from cuttape.suppliers import automationdirect, base, digikey, mouser
 from cuttape.transport import Effect, Transport, urllib_send
 
 if TYPE_CHECKING:
@@ -37,6 +37,8 @@ class Entry:
     client: Any
     limits: Limits
     lookup_credentials: tuple[str, ...]
+    # Why its answers cannot be added up to an order of loose parts, if they cannot.
+    not_planned: str = ""
 
 
 SUPPLIERS: dict[str, Entry] = {
@@ -44,6 +46,12 @@ SUPPLIERS: dict[str, Entry] = {
         digikey.DigiKey, digikey.LIMITS, ("digikey_client_id", "digikey_client_secret")
     ),
     mouser.NAME: Entry(mouser.Mouser, mouser.LIMITS, ("mouser_api_key",)),
+    automationdirect.NAME: Entry(
+        automationdirect.AutomationDirect,
+        automationdirect.LIMITS,
+        (),
+        not_planned="AutomationDirect's prices can be for packs, and its stock is not counted",
+    ),
 }
 
 # Makes the client of a supplier that may have certain effects.
@@ -121,6 +129,13 @@ def having(feature: str) -> list[str]:
     The suppliers with a feature.
     """
     return [n for n, e in SUPPLIERS.items() if issubclass(e.client, FEATURES[feature])]
+
+
+def plannable(names: Sequence[str]) -> list[str]:
+    """
+    Those of `names` that an order of loose parts can be planned with.
+    """
+    return [name for name in names if not SUPPLIERS[name].not_planned]
 
 
 def ready(config: Config, name: str) -> bool:

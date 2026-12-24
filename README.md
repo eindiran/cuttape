@@ -5,12 +5,13 @@ quantities, lifecycle, product page and datasheet. It also saves datasheets, CAD
 images. It cannot order. It is a command line tool and an
 [MCP](https://modelcontextprotocol.io) server that gives agents the lookups and downloads.
 
-You bring your own API keys (BYOK).
+You bring your own API keys (BYOK). AutomationDirect lookups work without one.
 
 | Supplier | Search | Part | Files |
 | --- | --- | --- | --- |
 | [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents |
 | [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo |
+| [AutomationDirect](https://www.automationdirect.com/api) | | yes | |
 
 ## Install
 
@@ -36,7 +37,7 @@ is no cuttape server: a key is sent from your machine to the supplier that issue
 
 [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py) lists the
 keys of the optional `~/.config/cuttape/config.toml`. `suppliers = ["mouser", "digikey"]` are asked by
-default, the preferred first. `disabled = ["mouser"]` turns one off. For one run, or
+default, the preferred first. `disabled = ["automationdirect"]` turns one off. For one run, or
 in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only those and
 `CUTTAPE_CONFIG_DIR` names another folder for config and keys. The MCP server reads them at start.
 
@@ -48,7 +49,7 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 | `cuttape part NUMBER` | Looks up one manufacturer or supplier number. `--manufacturer NAME` |
 | `cuttape related NUMBER` | Lists DigiKey's substitutes, or mating parts and the like with `--kind accessories` |
 | `cuttape files NUMBER`, `download NUMBER` | Lists or saves files. `--kind cad`, `--match step` |
-| `cuttape plan NUMBER=QUANTITY ...` | Compares ways to buy a list of parts, by number of shipments and cost |
+| `cuttape plan NUMBER=QUANTITY ...` | Compares ways to buy a list of parts, by number of shipments and cost. Not with AutomationDirect |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 
 `--from digikey,mouser` or `--from all` chooses suppliers. `--json` prints one JSON document, whose

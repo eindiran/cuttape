@@ -109,6 +109,9 @@ class _StrictServer(MCPServer):
             if reason := self._not_offered.get(supplier):
                 setup = " `cuttape suppliers` shows the setup." if reason == _NO_KEYS else ""
                 raise ToolError(f"{supplier} cannot be asked. {reason}{setup}")
+            unplanned = SUPPLIERS[supplier].not_planned if supplier in SUPPLIERS else ""
+            if name == "plan_order" and unplanned:
+                raise ToolError(f"{unplanned}. Leave {supplier} out.")
         return await super().call_tool(name, arguments, context)
 
 
@@ -149,6 +152,11 @@ def _choice(config: Config, names: Sequence[str]) -> str:
             said += f" Also here: {', '.join(others)}."
     else:
         said = f"The suppliers here: {', '.join(names)}. The user has not said which to prefer."
+    if by_number := [n for n in names if n not in suppliers.having("search")]:
+        said += (
+            f"\nWithout a search, for get_part only: {', '.join(by_number)}. Get the number from "
+            "its website."
+        )
     reasons = _not_offered(config, names)
     for reason in dict.fromkeys(reasons.values()):
         said += f"\nNot here: {', '.join(n for n in reasons if reasons[n] == reason)}. {reason}"
@@ -159,7 +167,9 @@ def _preferred(config: Config, names: Sequence[str]) -> list[str]:
     return [n for n in config.suppliers if n in names] if config.ranked else []
 
 
-def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
+def build(  # noqa: PLR0915 - one tool after the other
+    config: Config, connect: Connect = suppliers.connect
+) -> MCPServer:
     """
     The server; the CLI runs it on stdio. `connect` makes the clients.
 
@@ -172,6 +182,8 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
     default = [n for n in config.suppliers if n in names] or names[:1]
     clients = {name: connect(config, name, (Effect.READ,)) for name in names}
     with_files = [n for n in names if n in suppliers.having("files")]
+    with_search = [n for n in names if n in suppliers.having("search")]
+    searched = [n for n in default if n in with_search] or with_search[:1]
     choosing = _BY_RANK if _preferred(config, names) else _BY_OFFER
     instructions = _INSTRUCTIONS.format(suppliers=_choice(config, names), choosing=choosing)
     server = _StrictServer(instructions, _not_offered(config, names))
@@ -179,6 +191,10 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
     Several = Annotated[  # noqa: N806 - a type
         list[Literal[*names]] | None,  # ty: ignore[invalid-type-form]
         Field(description=f"Who to ask. Default: {', '.join(default)}.", min_length=1),
+    ]
+    Searched = Annotated[  # noqa: N806 - a type
+        list[Literal[*with_search or names]] | None,  # ty: ignore[invalid-type-form]
+        Field(description=f"Who to ask. Default: {', '.join(searched)}.", min_length=1),
     ]
     One = Annotated[  # noqa: N806 - a type
         Literal[*with_files or names],  # ty: ignore[invalid-type-form]
@@ -203,7 +219,7 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
                 pattern=r"\S",
             ),
         ],
-        suppliers: Several = None,
+        suppliers: Searched = None,
         limit: Annotated[
             int, Field(description="Most parts per supplier.", ge=1, le=lookup.MAX_LIMIT)
         ] = lookup.DEFAULT_LIMIT,
@@ -221,7 +237,7 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
         known number use get_part, whose description explains offers and prices.
         """
         return lookup.search(
-            asked(suppliers),
+            asked(suppliers or searched),
             keywords.strip(),
             limit,
             in_stock=in_stock,
@@ -340,9 +356,10 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
             return {"status": "failed", "error": lookup.failure(e)}
         return {**found, "error": None}
 
+    planned = suppliers.plannable(names)
     Planned = Annotated[  # noqa: N806 - a type
-        list[Literal[*names]] | None,  # ty: ignore[invalid-type-form]
-        Field(description=f"Who to buy from. Default: {', '.join(names)}.", min_length=1),
+        list[Literal[*planned or names]] | None,  # ty: ignore[invalid-type-form]
+        Field(description=f"Who to buy from. Default: {', '.join(planned)}.", min_length=1),
     ]
 
     def plan_order(
@@ -362,7 +379,7 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
         use a number, find out which one is meant and name it, even if only one has stock. Read
         unavailable and notes before recommending a plan.
         """
-        chosen = list(dict.fromkeys(suppliers or names))
+        chosen = list(dict.fromkeys(suppliers or planned))
         wanted = [
             plan.Wanted(p.part_number.strip(), p.quantity, (p.manufacturer or "").strip() or None)
             for p in parts
@@ -370,10 +387,10 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
         return plan.plan([clients[name] for name in chosen], wanted)
 
     for tool, able, annotations in (
-        (search_parts, names, _READ),
+        (search_parts, with_search, _READ),
         (get_part, names, _READ),
         (find_related, with_related, _READ),
-        (plan_order, names, _READ),
+        (plan_order, planned, _READ),
         (list_files, with_files, _READ),
         (download_file, with_files, _SAVE),
     ):

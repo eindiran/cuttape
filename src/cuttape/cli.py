@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from cuttape import files, lookup, plan, render, suppliers
 from cuttape.config import load_config
-from cuttape.errors import ConfigError, SupplierError
+from cuttape.errors import Code, ConfigError, SupplierError
 from cuttape.lookup import Status
 from cuttape.model import FileKind, RelatedKind
 from cuttape.suppliers import SUPPLIERS
@@ -76,14 +76,14 @@ def _several(value: str) -> list[str]:
 
 
 def _search(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
-    clients = [connect(config, n, (Effect.READ,)) for n in _asked(args, config)]
+    clients = [connect(config, n, (Effect.READ,)) for n in _asked(args, config, "search")]
     return lookup.search(
         clients, args.query, args.limit, in_stock=args.in_stock, parameters=args.parameters
     )
 
 
 def _part(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
-    names = _asked(args, config)
+    names = _asked(args, config, "part")
     others = [n for n in suppliers.enabled(config) if n not in names and suppliers.ready(config, n)]
     clients = [connect(config, n, (Effect.READ,)) for n in names]
     return lookup.part(clients, args.query, others, args.manufacturer)
@@ -92,24 +92,34 @@ def _part(args: argparse.Namespace, config: Config, connect: Connect) -> dict[st
 def _plan(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
     if args.suppliers and args.suppliers != [_ALL]:
         names = suppliers.allowed(config, args.suppliers)
+        for name in names:
+            if reason := SUPPLIERS[name].not_planned:
+                raise SupplierError(Code.UNSUPPORTED, f"{reason}: leave {name} out")
     else:
-        names = [n for n in suppliers.enabled(config) if suppliers.ready(config, n)]
+        names = [
+            n for n in suppliers.plannable(suppliers.enabled(config)) if suppliers.ready(config, n)
+        ]
     if not names:
-        raise ConfigError("no supplier is set up: see `cuttape suppliers`")
+        raise ConfigError("no supplier that can be planned with is set up: see `cuttape suppliers`")
     wanted = plan.parse(args.lines)
     return plan.plan([connect(config, n, (Effect.READ,)) for n in names], wanted)
 
 
-def _asked(args: argparse.Namespace, config: Config) -> list[str]:
+def _asked(args: argparse.Namespace, config: Config, feature: str) -> list[str]:
     """
-    The suppliers a lookup goes to. "all" means those that are turned on and set up.
+    The suppliers a lookup goes to. "all" means those that are turned on, set up and have the
+    feature. The default ones without it are left out, unless none has it.
     """
     if args.suppliers and args.suppliers != [_ALL]:
         return suppliers.allowed(config, args.suppliers)
-    default = suppliers.default(config)
+    able = suppliers.having(feature)
+    chosen = suppliers.default(config)
+    default = [n for n in chosen if n in able] or chosen
     if not args.suppliers:
         return default
-    return [n for n in suppliers.enabled(config) if suppliers.ready(config, n)] or default
+    return [
+        n for n in suppliers.enabled(config) if n in able and suppliers.ready(config, n)
+    ] or default
 
 
 def _related(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
@@ -249,7 +259,8 @@ def _parser() -> argparse.ArgumentParser:
         dest="suppliers",
         type=_several,
         metavar="SUPPLIER[,...]",
-        help=f"some of {', '.join(SUPPLIERS)} (default: all that are on and set up)",
+        help=f"some of {', '.join(suppliers.plannable(list(SUPPLIERS)))} (default: all that are "
+        "on and set up)",
     )
     planned.add_argument(
         "lines",
