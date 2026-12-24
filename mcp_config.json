@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "cuttape": {
+      "command": "cuttape",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

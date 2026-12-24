@@ -1,5 +1,7 @@
 # cuttape
 
+<img src="https://raw.githubusercontent.com/eindiran/cuttape/master/assets/logo.svg" alt="A piece of cut tape with a smiling face" width="96" align="right">
+
 Looks up electronic and mechanical parts at several suppliers: stock, price breaks, order
 quantities, lifecycle, product page and datasheet. It also saves datasheets, CAD files and
 images, fills carts, and orders them after an explicit approval. It is a command line tool and
@@ -71,6 +73,14 @@ describes. `cuttape --help` lists the exit statuses.
 - A part's `stock` is the most that one of its offers can supply.
 - `part` returns DigiKey's current data, except for numbers that several manufacturers use:
   those come from its keyword search and can be 24 hours old.
+
+## Antigravity
+
+```bash
+agy plugin install https://github.com/eindiran/cuttape
+```
+
+The plugin needs `cuttape` on the `PATH` that Antigravity sees.
 
 ## Ordering
 

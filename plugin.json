@@ -1,0 +1,17 @@
+{
+  "name": "cuttape",
+  "displayName": "cuttape",
+  "description": "Look up electronic and mechanical parts across DigiKey, Mouser, LCSC, McMaster-Carr, and AutomationDirect, download datasheets and CAD files, plan BOM orders, and fill carts.",
+  "author": {
+    "name": "eindiran",
+    "url": "https://github.com/eindiran"
+  },
+  "homepage": "https://github.com/eindiran/cuttape",
+  "repository": "https://github.com/eindiran/cuttape",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Find in-stock 3.3V 1A LDO regulators in SOT-223 and compare price breaks",
+    "Download the datasheet and 3D STEP model for this part into my project",
+    "Compare the cheapest and fewest-shipment ways to buy this BOM"
+  ]
+}
