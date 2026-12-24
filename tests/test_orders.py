@@ -103,6 +103,14 @@ def test_place_with_the_code_orders_once(web: FakeWeb, client: Any, allowed: Con
     assert submitted(web) == 1
 
 
+def test_a_zero_total_order_is_allowed(web: FakeWeb, client: Any, allowed: Config) -> None:
+    free = order(OrderTotal=0.0)
+    web.on(ORDER, free, free, order(OrderID="781", OrderTotal=0.0))
+    _, code = orders.preview(client, "key-1", "3", "5:1111")
+    placed = place(allowed, client, code)
+    assert (placed.order_id, placed.total, submitted(web)) == ("781", 0.0, 1)
+
+
 def test_orders_are_off_by_default(web: FakeWeb, client: Any, config: Config) -> None:
     web.on(ORDER, order())
     _, code = orders.preview(client, "key-1", "3", "5:1111")
@@ -278,11 +286,20 @@ def test_choices_with_an_error_are_not_an_empty_list(web: FakeWeb, client: Any) 
 
 def test_choices(web: FakeWeb, client: Any) -> None:
     options = {
-        "Shipping": {"Methods": [{"Method": "Ground", "Rate": 7.99, "Code": 3}]},
+        "Shipping": {
+            "Methods": [
+                {"Method": "Ground", "Rate": 7.99, "Code": 3},
+                {"Method": None, "Rate": 1.0, "Code": 4},
+                {"Method": "Express", "Rate": 12.0, "Code": None},
+                {"Method": "Bad", "Rate": 1.0, "Code": "abc"},
+            ]
+        },
         "Payment": {
             "PaymentTypes": [
                 {"Method": 5, "Name": "Visa", "CreditCardLastFourDigits": "1111"},
                 {"Method": 1, "Name": "Invoice"},
+                {"Method": None, "Name": "Card", "CreditCardLastFourDigits": "2222"},
+                {"Method": 2, "Name": None, "CreditCardLastFourDigits": "3333"},
             ]
         },
     }

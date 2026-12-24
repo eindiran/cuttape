@@ -90,6 +90,13 @@ class Endpoint(Enum):
         """
         return self.value[2]
 
+    @property
+    def quota(self) -> str:
+        """
+        Which rate-limit bucket this endpoint shares. Empty means the supplier's default bucket.
+        """
+        return self.value[3] if len(self.value) > 3 else ""  # noqa: PLR2004
+
     def url(self, *, number: str | None = None, path: str | None = None) -> str:
         """
         The URL with the placeholder filled in.
@@ -413,11 +420,11 @@ class Transport:
         self._sleep = sleep
         self._now = now
 
-    def calls_left(self) -> tuple[int, int]:
+    def calls_left(self, bucket: str = "") -> tuple[int, int]:
         """
-        How many calls are left now, and how many are allowed in 24 hours.
+        How many calls are left now in `bucket`, and how many are allowed in 24 hours.
         """
-        return self._limiter.left()
+        return self._limiter.left(bucket)
 
     def call(self, endpoint: Endpoint, classify: Classify, **request: Any) -> dict[str, Any]:
         """
@@ -464,10 +471,11 @@ class Transport:
         sent = {"Accept": "application/json", "User-Agent": "cuttape", **(headers or {})}
         request = Request(endpoint.method, url, sent, body)
         started = self._now()
+        bucket = endpoint.quota
         for attempt in range(1, _ATTEMPTS + 1):
             if counted:
-                self._limiter.acquire()
-            outcome = self._attempt(request, classify)
+                self._limiter.acquire(bucket)
+            outcome = self._attempt(request, classify, bucket, counted=counted)
             if isinstance(outcome, Response):
                 return outcome
             message = redact(outcome.message, secrets)
@@ -484,7 +492,9 @@ class Transport:
             self._sleep(wait)
         raise AssertionError("the last attempt returns or raises")
 
-    def _attempt(self, request: Request, classify: Classify) -> Response | SupplierError:
+    def _attempt(
+        self, request: Request, classify: Classify, bucket: str = "", *, counted: bool = True
+    ) -> Response | SupplierError:
         try:
             response = self._send(request)
         except UnreachableError as e:
@@ -494,14 +504,14 @@ class Transport:
             model.count(response.headers.get(f"x-ratelimit-{key}"))
             for key in ("remaining", "limit")
         )
-        if left is not None and allowed:
-            self._limiter.told(left, allowed)
+        if counted and left is not None and allowed:
+            self._limiter.told(left, allowed, bucket)
         if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
             return SupplierError(Code.UNAVAILABLE, f"HTTP {response.status}", wait)
         if failure := classify(response, wait):
-            if failure.code is Code.DAILY_QUOTA:
+            if counted and failure.code is Code.DAILY_QUOTA:
                 self._limiter.block(
-                    _QUOTA_BLOCK_S if wait is None else min(wait, _MAX_QUOTA_BLOCK_S)
+                    _QUOTA_BLOCK_S if wait is None else min(wait, _MAX_QUOTA_BLOCK_S), bucket
                 )
             return failure
         if response.status not in {HTTPStatus.OK, HTTPStatus.CREATED, HTTPStatus.NO_CONTENT}:

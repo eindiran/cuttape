@@ -110,8 +110,12 @@ def place(  # noqa: PLR0913 - what identifies an order
         )
     if problems := [line.problem for line in shown.lines if line.problem]:
         raise SupplierError(Code.NOT_ALLOWED, f"a line has a problem: {problems[0]}")
-    stated = [shown.total, shown.currency, shown.ship_to, shown.lines]
-    stated += [part for line in shown.lines for part in (line.supplier_part_number, line.quantity)]
+    stated = [
+        shown.currency,
+        shown.ship_to,
+        shown.lines,
+        *(part for line in shown.lines for part in (line.supplier_part_number, line.quantity)),
+    ]
     if shown.total is None or shown.currency is None or not all(stated):
         raise SupplierError(
             Code.NOT_ALLOWED,

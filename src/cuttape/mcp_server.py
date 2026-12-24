@@ -8,11 +8,16 @@ runs, since the suppliers on offer depend on the config, so this module does wit
 `from __future__ import annotations`.
 """
 
+import asyncio
+import concurrent.futures
+import functools
+import threading
 from collections.abc import Mapping, Sequence
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Any, Literal, override
 
+import anyio
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
@@ -385,8 +390,9 @@ def build(  # noqa: PLR0915 - one tool after the other
         Field(description=f"Who to buy from. Default: {', '.join(planned)}.", min_length=1),
     ]
 
-    def plan_order(
+    async def plan_order(
         parts: Annotated[list[PlannedPart], Field(min_length=1, max_length=plan.MAX_PARTS)],
+        ctx: Context[Any, Any],
         suppliers: Planned = None,
     ) -> dict[str, Any]:
         """
@@ -407,7 +413,33 @@ def build(  # noqa: PLR0915 - one tool after the other
             plan.Wanted(p.part_number.strip(), p.quantity, (p.manufacturer or "").strip() or None)
             for p in parts
         ]
-        return plan.plan([clients[name] for name in chosen], wanted)
+        loop = asyncio.get_running_loop()
+        cancel = threading.Event()
+
+        def report(done: int, total: int, message: str) -> None:
+            if cancel.is_set() or loop.is_closed():
+                return
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    ctx.report_progress(done, total, message), loop
+                ).result(timeout=5.0)
+            except (TimeoutError, RuntimeError, concurrent.futures.CancelledError):
+                return
+
+        try:
+            return await anyio.to_thread.run_sync(
+                functools.partial(
+                    plan.plan,
+                    [clients[name] for name in chosen],
+                    wanted,
+                    on_progress=report,
+                    cancelled=cancel,
+                ),
+                abandon_on_cancel=True,
+            )
+        except BaseException:
+            cancel.set()
+            raise
 
     for tool, able, annotations in (
         (search_parts, with_search, _READ),

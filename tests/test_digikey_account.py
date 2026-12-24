@@ -13,7 +13,18 @@ from cuttape.errors import Code, SupplierError
 from cuttape.suppliers import Connect
 from cuttape.suppliers.digikey import DigiKey
 from cuttape.transport import Effect, Request, Response
-from fakes import CLIENT_ID, TOKEN_PATH, Clock, FakeWeb, answer, body, dk_error, query
+from fakes import (
+    CLIENT_ID,
+    DK_DETAILS_PATH,
+    TOKEN_PATH,
+    Clock,
+    FakeWeb,
+    answer,
+    body,
+    dk_details,
+    dk_error,
+    query,
+)
 
 LISTS = "/mylists/v1/lists"
 PARTS = "/L-1/parts"
@@ -280,3 +291,35 @@ def test_order_list(web: FakeWeb, client: DigiKey) -> None:
     assert found.notes == ["Only 1 of 4 orders are shown. Ask for fewer days."]
     asked = query(web.requests[-1])
     assert (asked["StartDate"], asked["EndDate"]) == ("2026-12-16", "2027-01-16")
+
+
+def test_digikey_apis_have_separate_quotas(web: FakeWeb, logged_in: DigiKey) -> None:
+    low = {"x-ratelimit-limit": "1000", "x-ratelimit-remaining": "5"}
+    # Uncounted token responses and Order Status headers must not affect Product Information.
+    web.on(TOKEN_PATH, answer({"access_token": "t1", "expires_in": 600}, headers=low))
+    web.on("/salesorder/12", answer(sales_order(12, "2027-01-15"), headers=low))
+    logged_in.order("12")
+    assert logged_in.quota_notes() == []
+    daily = dk_error(429, "Daily Ratelimit exceeded", {"retry-after": "3600"})
+    web.on(DK_DETAILS_PATH, daily)
+    with pytest.raises(SupplierError) as failure:
+        logged_in.part("REG1117-33")
+    assert failure.value.code is Code.DAILY_QUOTA
+    # Other DigiKey APIs remain usable when Product Information is exhausted.
+    web.on(PARTS, answer({"PartsList": []}))
+    assert logged_in.cart("L-1").cart_id == "L-1"
+    assert logged_in.order("12").order_id == "12"
+    # And exhausting Order Status does not block MyLists.
+    web.on("/salesorder/12", daily)
+    with pytest.raises(SupplierError) as order_failure:
+        logged_in.order("12")
+    assert order_failure.value.code is Code.DAILY_QUOTA
+    assert logged_in.cart("L-1").cart_id == "L-1"
+    # Exhausting Product Information still shows its own warning and blocks Product Information.
+    assert logged_in.quota_notes() == [
+        "0 of DigiKey's 1000 calls a day are left. Keep them for the parts you have chosen."
+    ]
+    web.on(DK_DETAILS_PATH, dk_details())
+    with pytest.raises(SupplierError) as still_blocked:
+        logged_in.part("REG1117-33")
+    assert still_blocked.value.code is Code.DAILY_QUOTA

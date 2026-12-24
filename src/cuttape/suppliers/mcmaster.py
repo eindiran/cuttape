@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import ssl
+import threading
 import time
 from datetime import datetime
 from http import HTTPStatus
@@ -103,27 +104,30 @@ class CertificateSend:
         """
         self._config = config
         self._context: ssl.SSLContext | None = None
+        self._lock = threading.Lock()
 
     def __call__(self, request: Request) -> Response:
         """
         One HTTP exchange, as `urllib_send`.
         """
-        if self._context is None:
-            path = self._config.private_file("mcmaster_certificate.pem")
-            context = ssl.create_default_context()
-            # Some servers ask for the certificate only after the handshake.
-            context.post_handshake_auth = True
-            try:
-                context.load_cert_chain(
-                    path, password=self._config.credential("mcmaster_certificate_password")
-                )
-            except (OSError, ValueError):
-                raise SupplierError(
-                    Code.NOT_CONFIGURED,
-                    f"{path} does not hold a certificate and key that the password opens",
-                ) from None
-            self._context = context
-        return urllib_send(request, self._context)
+        with self._lock:
+            if self._context is None:
+                path = self._config.private_file("mcmaster_certificate.pem")
+                context = ssl.create_default_context()
+                # Some servers ask for the certificate only after the handshake.
+                context.post_handshake_auth = True
+                try:
+                    context.load_cert_chain(
+                        path, password=self._config.credential("mcmaster_certificate_password")
+                    )
+                except (OSError, ValueError):
+                    raise SupplierError(
+                        Code.NOT_CONFIGURED,
+                        f"{path} does not hold a certificate and key that the password opens",
+                    ) from None
+                self._context = context
+            context = self._context
+        return urllib_send(request, context)
 
 
 class McMaster(Client):
