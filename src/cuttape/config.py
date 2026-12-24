@@ -166,8 +166,8 @@ def _names(path: Path, key: str, value: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(value))
 
 
-def _config_dir() -> Path:
-    if not (named := os.environ.get(DIR_VARIABLE, "").strip()):
+def _config_dir(environ: Mapping[str, str]) -> Path:
+    if not (named := environ.get(DIR_VARIABLE, "").strip()):
         return CONFIG_DIR.expanduser()
     directory = Path(named).expanduser()
     if not directory.is_dir():
@@ -176,7 +176,13 @@ def _config_dir() -> Path:
     return directory
 
 
-def load_config(config_dir: Path | None = None, state_dir: Path = STATE_DIR) -> Config:
+def load_config(
+    config_dir: Path | None = None,
+    state_dir: Path = STATE_DIR,
+    *,
+    environ: Mapping[str, str] | None = None,
+    data_dir: Path | None = None,
+) -> Config:
     """
     Read the settings, from the directory the user chose if none is given. A missing file
     gives the defaults.
@@ -184,7 +190,8 @@ def load_config(config_dir: Path | None = None, state_dir: Path = STATE_DIR) -> 
     Raises `ConfigError` for invalid TOML, an unknown key, a value of the wrong type or a
     chosen directory that does not exist.
     """
-    config_dir = config_dir.expanduser() if config_dir else _config_dir()
+    env = os.environ if environ is None else environ
+    config_dir = config_dir.expanduser() if config_dir else _config_dir(env)
     state_dir = state_dir.expanduser()
     path = config_dir / "config.toml"
     try:
@@ -198,7 +205,7 @@ def load_config(config_dir: Path | None = None, state_dir: Path = STATE_DIR) -> 
     if not suppliers:
         raise ConfigError(f"{path}: suppliers must name at least one")
     disabled = _names(path, "disabled", document.pop("disabled", []))
-    only = [name.strip() for name in os.environ.get(ONLY_VARIABLE, "").split(",") if name.strip()]
+    only = [name.strip() for name in env.get(ONLY_VARIABLE, "").split(",") if name.strip()]
     tables: dict[str, Any] = {}
     for name, kind in _TABLES.items():
         table = document.pop(name, {})
@@ -215,9 +222,11 @@ def load_config(config_dir: Path | None = None, state_dir: Path = STATE_DIR) -> 
     return Config(
         config_dir,
         state_dir,
+        environ=env,
         suppliers=tuple(dict.fromkeys(only)) or suppliers,
         ranked=ranked or bool(only),
         disabled=disabled,
         only=bool(only),
+        data_dir=DATA_DIR.expanduser() if data_dir is None else data_dir,
         **tables,
     )

@@ -11,12 +11,13 @@ from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from cuttape import lookup, orders, suppliers
 from cuttape.config import Config
-from cuttape.errors import SupplierError
+from cuttape.errors import ConfigError, SupplierError
 from cuttape.model import Cart
 from cuttape.suppliers import Connect
 from cuttape.transport import Effect
@@ -44,7 +45,9 @@ Shipping = Annotated[str, Field(description="A shipping code from order_choices.
 Payment = Annotated[str, Field(description="A payment code from order_choices.", pattern=r"\S")]
 
 
-def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequence[str]) -> None:
+def add_tools(
+    server: MCPServer, current_config: Callable[[], Config], connect: Connect, names: Sequence[str]
+) -> None:
     """
     Add each tool that one of the suppliers `names` has the feature for.
     """
@@ -55,12 +58,17 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
     def attempt(
         supplier: str,
         feature: str,
-        act: Callable[[Any], dict[str, Any]],
+        act: Callable[[Config, Any], dict[str, Any]],
         effect: Effect = Effect.READ,
     ) -> dict[str, Any]:
         try:
+            config = current_config()
+            suppliers.allowed(config, [supplier])
+        except ConfigError as e:
+            raise ToolError(str(e)) from None
+        try:
             client = suppliers.need(connect(config, supplier, {Effect.READ, effect}), feature)
-            done = act(client)
+            done = act(config, client)
         except (SupplierError, OSError) as e:
             return {"status": "failed", "supplier": supplier, "error": lookup.failure(e)}
         return {"status": "ok", "supplier": supplier, "error": None, **done}
@@ -100,21 +108,21 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
         """
         lines = [(item.part_number.strip(), item.quantity) for item in items]
         return attempt(
-            supplier, "cart", lambda c: _cart(orders.create_cart(c, lines)), Effect.ACCOUNT
+            supplier, "cart", lambda _, c: _cart(orders.create_cart(c, lines)), Effect.ACCOUNT
         )
 
     def show_cart(supplier: With_cart, cart_id: CartId) -> dict[str, Any]:
         """
         Show a cart as it is now.
         """
-        return attempt(supplier, "cart", lambda c: _cart(c.cart(cart_id.strip())))
+        return attempt(supplier, "cart", lambda _, c: _cart(c.cart(cart_id.strip())))
 
     def order_choices(supplier: With_orders, cart_id: CartId) -> dict[str, Any]:
         """
         List the shipping and payment methods for a cart. Let the user choose both.
         """
 
-        def act(client: Any) -> dict[str, Any]:
+        def act(_config: Config, client: Any) -> dict[str, Any]:
             shipping, payment = client.order_choices(cart_id.strip())
             return {
                 "shipping": [dataclasses.asdict(choice) for choice in shipping],
@@ -131,7 +139,7 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
         shipping and payment, and ask whether to order exactly that.
         """
 
-        def act(client: Any) -> dict[str, Any]:
+        def act(_config: Config, client: Any) -> dict[str, Any]:
             shown, code = orders.preview(client, cart_id.strip(), shipping, payment)
             return {"order": dataclasses.asdict(shown), "confirm": code}
 
@@ -155,7 +163,7 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
         check the order history on the supplier's website.
         """
 
-        def act(client: Any) -> dict[str, Any]:
+        def act(config: Config, client: Any) -> dict[str, Any]:
             placed = orders.place(
                 config,
                 client,
@@ -178,7 +186,7 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
         return attempt(
             supplier,
             "order status",
-            lambda c: {"order": dataclasses.asdict(c.order(order_id.strip()))},
+            lambda _, c: {"order": dataclasses.asdict(c.order(order_id.strip()))},
         )
 
     def list_orders(
@@ -188,7 +196,7 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
         """
         List the account's orders, also those that were made on the website.
         """
-        return attempt(supplier, "order list", lambda c: dataclasses.asdict(c.orders(days)))
+        return attempt(supplier, "order list", lambda _, c: dataclasses.asdict(c.orders(days)))
 
     def read_barcode(
         supplier: With_barcodes,
@@ -205,7 +213,7 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
         logged in once with `cuttape login`.
         """
         return attempt(
-            supplier, "barcodes", lambda c: {"label": dataclasses.asdict(c.scan(barcode))}
+            supplier, "barcodes", lambda _, c: {"label": dataclasses.asdict(c.scan(barcode))}
         )
 
     def change_subscription(
@@ -218,7 +226,7 @@ def add_tools(server: MCPServer, config: Config, connect: Connect, names: Sequen
         off. The list has a limit. A lookup that fails with not_subscribed needs it.
         """
 
-        def act(client: Any) -> dict[str, Any]:
+        def act(_config: Config, client: Any) -> dict[str, Any]:
             number = part_number.strip()
             (client.subscribe if action == "subscribe" else client.unsubscribe)(number)
             return {"number": number}

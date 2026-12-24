@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from mcp import Client
+from mcp.types import TextContent
 
 from cuttape.config import Config
 from cuttape.errors import ConfigError
@@ -324,3 +325,46 @@ def test_stdio_server_answers_without_credentials(tmp_path: Path) -> None:
         process.stdin.close()
     assert replies[0]["result"]["serverInfo"]["name"] == "cuttape"
     assert replies[1]["result"]["structuredContent"]["status"] == "failed"
+
+
+def test_config_changes_apply_without_restarting_the_server(
+    web: FakeWeb, config: Config, connect: Connect
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    web.on("/api/v1/search/partnumber", found(product()))
+    config_file = config.config_dir / "config.toml"
+    config_file.write_text('suppliers = ["digikey"]\n', encoding="utf-8")
+
+    async def main() -> None:
+        async with Client(build(config, connect)) as client:
+            ok = await client.call_tool(
+                "get_part", {"part_number": "REG1117-33", "suppliers": ["mouser"]}
+            )
+            assert not ok.is_error
+            config_file.write_text('disabled = ["mouser", "lcsc"]\n', encoding="utf-8")
+            refused = await client.call_tool(
+                "get_part", {"part_number": "REG1117-33", "suppliers": ["mouser"]}
+            )
+            assert refused.is_error
+            assert isinstance(refused.content[0], TextContent)
+            assert "Turned off by the user" in refused.content[0].text
+            planned = await client.call_tool(
+                "plan_order", {"parts": [{"part_number": "REG1117-33", "quantity": 10}]}
+            )
+            assert planned.structured_content is not None
+            assert [s["supplier"] for s in planned.structured_content["suppliers"]] == ["digikey"]
+            config_file.write_text('disabled = ["digikey"]\n', encoding="utf-8")
+            related = await client.call_tool(
+                "find_related", {"part_number": "REG1117-33", "kind": "substitutes"}
+            )
+            assert related.is_error
+            assert isinstance(related.content[0], TextContent)
+            assert "Turned off by the user" in related.content[0].text
+            fallback = await client.call_tool("get_part", {"part_number": "REG1117-33"})
+            assert fallback.structured_content is not None
+            assert fallback.structured_content["results"][0]["supplier"] == "mouser"
+            config_file.write_text('[digikey]\ncurrency = "EUR"\n', encoding="utf-8")
+            await client.call_tool("get_part", {"part_number": "REG1117-33"})
+            assert web.sent_to(DK_DETAILS_PATH)[-1].headers["X-DIGIKEY-Locale-Currency"] == "EUR"
+
+    asyncio.run(main())
