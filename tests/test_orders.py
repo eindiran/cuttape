@@ -103,6 +103,14 @@ def test_place_with_the_code_orders_once(web: FakeWeb, client: Any, allowed: Con
     assert submitted(web) == 1
 
 
+def test_a_zero_total_order_is_allowed(web: FakeWeb, client: Any, allowed: Config) -> None:
+    free = order(OrderTotal=0.0)
+    web.on(ORDER, free, free, order(OrderID="781", OrderTotal=0.0))
+    _, code = orders.preview(client, "key-1", "3", "5:1111")
+    placed = place(allowed, client, code)
+    assert (placed.order_id, placed.total, submitted(web)) == ("781", 0.0, 1)
+
+
 def test_orders_are_off_by_default(web: FakeWeb, client: Any, config: Config) -> None:
     web.on(ORDER, order())
     _, code = orders.preview(client, "key-1", "3", "5:1111")
