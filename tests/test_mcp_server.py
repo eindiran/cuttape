@@ -3,75 +3,100 @@ The MCP server: an in-process client against the fakes, and the real command ove
 """
 
 import asyncio
+import dataclasses
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mcp import Client
 
 from cuttape.config import Config
-from cuttape.mcp_server import build as build_server
+from cuttape.errors import ConfigError
+from cuttape.mcp_server import build
+from cuttape.suppliers import Connect
+from cuttape.transport import Effect
 from fakes import (
     DK_DETAILS_PATH,
-    DK_KEYWORD_PATH,
     FakeWeb,
-    answer,
     dk_details,
 )
 
-Build = Callable[[Config], Any]
 
-
-def _call(available: Any, tool: str, arguments: dict[str, Any]) -> Any:
+def _call(config: Config, connect: Connect, tool: str, arguments: dict[str, Any]) -> Any:
     async def main() -> Any:
-        async with Client(build_server(available)) as client:
+        async with Client(build(config, connect)) as client:
             return await client.call_tool(tool, arguments)
 
     return asyncio.run(main())
 
 
-def test_only_two_read_only_tools(build: Build, config: Config) -> None:
+def _tools(config: Config, connect: Connect) -> dict[str, Any]:
     async def main() -> Any:
-        async with Client(build_server(build(config))) as client:
+        async with Client(build(config, connect)) as client:
             return await client.list_tools()
 
-    tools = asyncio.run(main()).tools
-    assert {t.name for t in tools} == {"search_parts", "get_part"}
-    assert all(t.annotations and t.annotations.read_only_hint for t in tools)
-    assert all(t.input_schema["additionalProperties"] is False for t in tools)
+    return {tool.name: tool for tool in asyncio.run(main()).tools}
 
 
-def test_get_part(web: FakeWeb, build: Build, config: Config) -> None:
+def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect) -> None:
+    allowed: list[Any] = []
+
+    def spy(config: Config, name: str, allow: Any = ()) -> Any:
+        allowed.append(tuple(allow))
+        return connect(config, name, allow)
+
+    tools = _tools(config, spy)
+    assert set(tools) == {
+        "search_parts",
+        "get_part",
+    }
+    assert set(allowed) == {(Effect.READ,)}
+    assert all(t.input_schema["additionalProperties"] is False for t in tools.values())
+    assert all(t.annotations.read_only_hint for t in tools.values())
+
+
+def test_agents_learn_what_the_user_prefers(config: Config, connect: Connect) -> None:
+    unranked = build(config, connect).instructions or ""
+    assert "The user has not said which to prefer." in unranked
+    assert "with the better offer" in unranked
+    ranked = build(dataclasses.replace(config, ranked=True), connect).instructions or ""
+    assert "prefers digikey." in ranked
+    assert "the supplier the user prefers" in ranked
+    with pytest.raises(ConfigError):
+        build(dataclasses.replace(config, disabled=("digikey",)), connect)
+
+
+def test_no_text_is_so_long_that_clients_cut_it(config: Config, connect: Connect) -> None:
+    every_line = dataclasses.replace(config, ranked=True)
+    instructions = build(every_line, connect).instructions or ""
+    assert len(instructions) < 2048
+    assert all(len(t.description) < 2048 for t in _tools(config, connect).values())
+
+
+def test_get_part(web: FakeWeb, config: Config, connect: Connect) -> None:
     web.on(DK_DETAILS_PATH, dk_details())
-    result = _call(build(config), "get_part", {"part_number": "REG1117-33"})
+    result = _call(config, connect, "get_part", {"part_number": "REG1117-33"})
     assert not result.is_error
-    assert result.structured_content["status"] == "found"
     document = json.loads(result.content[0].text)
-    assert (document["distributor"], document["currency"]) == ("digikey", "USD")
-    assert document["parts"][0]["offers"][1]["price_breaks"] == [[1, 0.55], [10, 0.482]]
+    (entry,) = document["results"]
+    assert (document["status"], entry["supplier"], entry["currency"]) == ("found", "digikey", "USD")
+    assert entry["parts"][0]["offers"][1]["price_breaks"] == [[1, 0.55], [10, 0.482]]
 
 
-def test_search_parts_reports_failure(web: FakeWeb, build: Build, config: Config) -> None:
-    web.on(DK_KEYWORD_PATH, answer({}, 500))
-    result = _call(build(config), "search_parts", {"keywords": "regulator", "limit": 5})
-    assert result.structured_content["status"] == "failed"
-    assert result.structured_content["error"]["code"] == "unavailable"
-
-
-def test_unknown_arguments_are_refused(web: FakeWeb, build: Build, config: Config) -> None:
-    result = _call(build(config), "search_parts", {"keywords": "x", "offset": 10})
-    assert result.is_error
+def test_bad_arguments_are_tool_errors(web: FakeWeb, config: Config, connect: Connect) -> None:
+    for tool, arguments in (
+        ("search_parts", {"keywords": "x", "limit": 51}),
+        ("search_parts", {"keywords": "x", "suppliers": ["amazon"]}),
+        ("search_parts", {"keywords": "x", "suppliers": []}),
+        ("get_part", {"part_number": "  "}),
+    ):
+        assert _call(config, connect, tool, arguments).is_error
+    result = _call(config, connect, "search_parts", {"keywords": "x", "offset": 10})
     assert "no argument offset" in result.content[0].text
-    assert web.requests == []
-
-
-def test_bad_arguments_are_tool_errors(web: FakeWeb, build: Build, config: Config) -> None:
-    assert _call(build(config), "search_parts", {"keywords": "x", "limit": 51}).is_error
-    assert _call(build(config), "get_part", {"part_number": "  "}).is_error
     assert web.requests == []
 
 

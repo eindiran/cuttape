@@ -40,9 +40,48 @@ def test_config_file(tmp_path: Path) -> None:
     assert (settings.site, settings.language) == ("DE", "en")
 
 
+def test_supplier_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CUTTAPE_SUPPLIERS", raising=False)
+    path = tmp_path / "config.toml"
+    path.write_text('suppliers = ["mouser", "digikey"]\ndisabled = ["mouser"]\n', encoding="utf-8")
+    config = load_config(tmp_path, tmp_path)
+    assert config.ranked
+    assert not load_config(tmp_path / "none", tmp_path).ranked
+    assert (config.suppliers, config.disabled, config.only) == (
+        ("mouser", "digikey"),
+        ("mouser",),
+        False,
+    )
+    monkeypatch.setenv("CUTTAPE_SUPPLIERS", "digikey, mouser")
+    config = load_config(tmp_path, tmp_path)
+    assert (config.suppliers, config.disabled, config.only) == (
+        ("digikey", "mouser"),
+        ("mouser",),
+        True,
+    )
+
+
+def test_another_config_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "config.toml").write_text('disabled = ["mouser"]\n', encoding="utf-8")
+    monkeypatch.setenv("CUTTAPE_CONFIG_DIR", str(tmp_path))
+    config = load_config(state_dir=tmp_path)
+    assert (config.config_dir, config.disabled) == (tmp_path, ("mouser",))
+    monkeypatch.setenv("CUTTAPE_CONFIG_DIR", str(tmp_path / "typo"))
+    with pytest.raises(ConfigError, match="CUTTAPE_CONFIG_DIR names no directory"):
+        load_config(state_dir=tmp_path)
+
+
 @pytest.mark.parametrize(
     "content",
-    ["[digikey", "[other]\n", "digikey = 1", "[digikey]\nacount = '1'", "[digikey]\nsite = 1"],
+    [
+        "[digikey",
+        "[other]\n",
+        "digikey = 1",
+        "[digikey]\nacount = '1'",
+        "[digikey]\nsite = 1",
+        "suppliers = []",
+        "disabled = 1",
+    ],
 )
 def test_bad_config_file(tmp_path: Path, content: str) -> None:
     (tmp_path / "config.toml").write_text(content, encoding="utf-8")

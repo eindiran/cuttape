@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 
-from conftest import Build
 from cuttape.config import Config
 from cuttape.errors import Code, SupplierError
+from cuttape.suppliers import Connect
 from cuttape.suppliers.digikey import DigiKey
+from cuttape.transport import Effect
 from fakes import (
     CLIENT_ID,
     CLIENT_SECRET,
@@ -49,11 +50,11 @@ def test_token_request_and_product_headers(web: FakeWeb, digikey: DigiKey) -> No
 
 
 def test_token_is_shared_by_later_runs_and_private(
-    web: FakeWeb, build: Build, config: Config
+    web: FakeWeb, connect: Connect, config: Config
 ) -> None:
     web.on(DK_DETAILS_PATH, dk_details())
-    build(config).part("REG1117-33")
-    build(config).part("REG1117-33")
+    connect(config, "digikey", (Effect.READ,)).part("REG1117-33")
+    connect(config, "digikey", (Effect.READ,)).part("REG1117-33")
     assert len(web.sent_to(TOKEN_PATH)) == 1
     mode = (config.state_dir / "digikey_token.json").stat().st_mode
     assert stat.S_IMODE(mode) == 0o600
@@ -72,11 +73,13 @@ def test_token_is_renewed_before_it_expires(
     assert web.requests[-1].headers["Authorization"] == f"Bearer token-{tokens}"
 
 
-def test_another_client_id_gets_its_own_token(web: FakeWeb, build: Build, config: Config) -> None:
+def test_another_client_id_gets_its_own_token(
+    web: FakeWeb, connect: Connect, config: Config
+) -> None:
     web.on(DK_DETAILS_PATH, dk_details())
-    build(config).part("REG1117-33")
+    connect(config, "digikey", (Effect.READ,)).part("REG1117-33")
     other = dataclasses.replace(config, environ={"CUTTAPE_DIGIKEY_CLIENT_ID": "other"})
-    build(other).part("REG1117-33")
+    connect(other, "digikey", (Effect.READ,)).part("REG1117-33")
     assert len(web.sent_to(TOKEN_PATH)) == 2
 
 
@@ -117,7 +120,7 @@ def test_details_are_converted(web: FakeWeb, digikey: DigiKey) -> None:
     assert matches.may_be_stale_hours is None
     assert matches.currency == "USD"
     cut_tape = part.offers[1]
-    assert cut_tape.distributor_part_number == "497-1-1-ND"
+    assert cut_tape.supplier_part_number == "497-1-1-ND"
     assert (cut_tape.stock, cut_tape.min_order_quantity) == (7321, 1)
     assert cut_tape.price_breaks == [(1, 0.55), (10, 0.482)]
 

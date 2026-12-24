@@ -21,6 +21,7 @@ from cuttape import transport
 from cuttape.config import Config
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits, RateLimiter
+from cuttape.suppliers import SUPPLIERS
 from cuttape.suppliers.digikey import Api, DigiKey
 from cuttape.transport import (
     TIMEOUT_S,
@@ -50,7 +51,11 @@ PACKAGE = Path(cuttape.__file__).parent
 
 
 def test_every_request_this_program_can_make() -> None:
-    made = {(e.effect.value, e.method, e.value[1]) for e in Api}
+    made = {
+        (e.effect.value, e.method, e.value[1])
+        for entry in SUPPLIERS.values()
+        for e in sys.modules[entry.client.__module__].Api
+    }
     digikey = "https://api.digikey.com/products/v4/search"
     assert made == {
         ("read", "POST", "https://api.digikey.com/v1/oauth2/token"),
