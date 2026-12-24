@@ -19,7 +19,7 @@ from cuttape import files, lookup, render, suppliers
 from cuttape.config import load_config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.lookup import Status
-from cuttape.model import FileKind
+from cuttape.model import FileKind, RelatedKind
 from cuttape.suppliers import SUPPLIERS
 from cuttape.transport import Effect
 
@@ -77,7 +77,9 @@ def _several(value: str) -> list[str]:
 
 def _search(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
     clients = [connect(config, n, (Effect.READ,)) for n in _asked(args, config)]
-    return lookup.search(clients, args.query, args.limit, in_stock=args.in_stock)
+    return lookup.search(
+        clients, args.query, args.limit, in_stock=args.in_stock, parameters=args.parameters
+    )
 
 
 def _part(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
@@ -97,6 +99,11 @@ def _asked(args: argparse.Namespace, config: Config) -> list[str]:
     if not args.suppliers:
         return default
     return [n for n in suppliers.enabled(config) if suppliers.ready(config, n)] or default
+
+
+def _related(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = _one(args, config, connect)
+    return lookup.related(client, args.query, RelatedKind(args.kind), args.limit)
 
 
 def _files(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
@@ -208,12 +215,40 @@ def _parser() -> argparse.ArgumentParser:
         help=f"most parts per supplier, up to {lookup.MAX_LIMIT} (default: {lookup.DEFAULT_LIMIT})",
     )
     search.add_argument("--in-stock", action="store_true", help="only parts in stock")
+    search.add_argument(
+        "--parameters", action="store_true", help="show ratings and dimensions, from DigiKey"
+    )
     part = add(commands, "part", "look up one part number", _part, render.lookup, several, number)
     part.add_argument(
         "--manufacturer",
         type=_text,
         metavar="NAME",
         help="leave out other manufacturers' parts with this number",
+    )
+
+    links = single("related", required=False, help_text="default: digikey")
+    links.set_defaults(supplier="digikey")
+    around = add(
+        commands,
+        "related",
+        "list substitutes or accessories of a part",
+        _related,
+        render.related,
+        links,
+        number,
+    )
+    around.add_argument(
+        "--kind",
+        choices=[str(k) for k in RelatedKind],
+        default=str(RelatedKind.SUBSTITUTES),
+        help="accessories are mating parts, parts that complete it, and kits "
+        "(default: substitutes)",
+    )
+    around.add_argument(
+        "--limit",
+        type=_limit,
+        default=lookup.DEFAULT_LIMIT,
+        help=f"most parts of each relation (default: {lookup.DEFAULT_LIMIT})",
     )
 
     default = "default: the first of `suppliers` in the config"

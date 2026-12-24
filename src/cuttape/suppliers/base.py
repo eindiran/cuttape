@@ -70,6 +70,19 @@ class HasFiles(Protocol):
         ...
 
 
+@runtime_checkable
+class HasRelated(Protocol):
+    """
+    Links a part to substitutes and accessories.
+    """
+
+    def related(self, number: str, kind: model.RelatedKind, limit: int) -> model.Related:
+        """
+        The parts around the one part with this number, up to `limit` of each relation.
+        """
+        ...
+
+
 class TokenCache:
     """
     An access token that is kept in a private file for later runs.

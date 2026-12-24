@@ -25,6 +25,7 @@ from fakes import (
     FakeWeb,
     answer,
     dk_details,
+    dk_link,
 )
 from test_mouser import found, product
 
@@ -56,6 +57,7 @@ def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect
     assert set(tools) == {
         "search_parts",
         "get_part",
+        "find_related",
         "list_files",
         "download_file",
     }
@@ -128,6 +130,19 @@ def test_partial_failure(web: FakeWeb, config: Config, connect: Connect) -> None
     assert document["status"] == "partial"
     assert document["results"][0]["error"]["code"] == "unavailable"
     assert document["results"][1]["parts"]
+
+
+def test_find_related(web: FakeWeb, config: Config, connect: Connect) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    web.on("/substitutions", answer({"ProductSubstitutes": [dk_link("LM358", "1-ND")]}))
+    asked = {"part_number": "REG1117-33", "kind": "substitutes"}
+    document = _call(config, connect, "find_related", asked).structured_content
+    assert (document["status"], document["error"]) == ("found", None)
+    assert document["parts"][0]["manufacturer_part_number"] == "LM358"
+    web.on("/substitutions", answer({}, 400))
+    document = _call(config, connect, "find_related", asked).structured_content
+    assert (document["status"], document["error"]["code"]) == ("failed", "rejected")
+    assert "find_related" not in _tools(dataclasses.replace(config, disabled=("digikey",)), connect)
 
 
 def test_download_file(

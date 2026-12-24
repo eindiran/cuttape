@@ -5,6 +5,7 @@ One query at one or more suppliers, and the document the CLI and the MCP tools r
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -45,9 +46,11 @@ def search(
     limit: int = DEFAULT_LIMIT,
     *,
     in_stock: bool,
+    parameters: bool = False,
 ) -> dict[str, Any]:
     """
-    A keyword search as a JSON document, with up to `limit` parts of each supplier.
+    A keyword search as a JSON document, with up to `limit` parts of each supplier. Their
+    `parameters` are long, so they are left out unless asked for.
     """
 
     def ask(client: Any) -> model.Matches:
@@ -58,6 +61,9 @@ def search(
         if result["error"] is None:
             missing = _missing_words(keywords, result["parts"])
             result["notes"] += _search_notes(result, limit, missing, in_stock=in_stock)
+            if not parameters:
+                for found in result["parts"]:
+                    del found["parameters"]
     return document
 
 
@@ -108,6 +114,22 @@ def _only_by(manufacturer: str | None, matches: model.Matches) -> model.Matches:
     return dataclasses.replace(matches, total_matches=len(kept), notes=notes, parts=kept)
 
 
+def related(client: Any, number: str, kind: model.RelatedKind, limit: int) -> dict[str, Any]:
+    """
+    The parts a supplier links to one part, as a JSON document.
+
+    Raises `SupplierError` when the supplier has no such links or the lookup fails.
+    """
+    found = suppliers.need(client, "related").related(number, kind, limit)
+    status = Status.FOUND if found.parts else Status.NO_MATCH
+    return {
+        "status": str(status),
+        "supplier": client.name,
+        "kind": str(kind),
+        **dataclasses.asdict(found),
+    }
+
+
 def failure(error: Exception) -> dict[str, Any]:
     """
     The `error` object for an exception. Other than `SupplierError`, only the state directory
@@ -155,14 +177,21 @@ def _status(results: Sequence[dict[str, Any]]) -> Status:
 
 def _missing_words(keywords: str, parts: Sequence[dict[str, Any]]) -> list[str]:
     """
-    The words of a search that no part has in its manufacturer, number or description.
+    The words of a search that no part has in its manufacturer, number, description or
+    parameters.
 
     Suppliers return such parts too: Mouser when only some words fit, and DigiKey when a word
     is inside one of its own order numbers.
     """
     shown = [
         " ".join(
-            part[key] or "" for key in ("manufacturer", "manufacturer_part_number", "description")
+            [
+                *(
+                    part[key] or ""
+                    for key in ("manufacturer", "manufacturer_part_number", "description")
+                ),
+                *itertools.chain(*(part["parameters"] or {}).items()),
+            ]
         )
         for part in parts
     ]

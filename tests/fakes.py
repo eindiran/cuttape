@@ -116,6 +116,22 @@ def dk_product(**changes: Any) -> dict[str, Any]:
     }
 
 
+def dk_link(number: str, digikey_number: str, **changes: Any) -> dict[str, Any]:
+    """
+    An entry of DigiKey's substitutes or associations.
+    """
+    return {
+        "ProductUrl": f"/en/products/detail/x/{number}/1",
+        "Description": "IC OP AMP",
+        "Manufacturer": {"Id": 488, "Name": "onsemi"},
+        "ManufacturerProductNumber": number,
+        "UnitPrice": "0.26",
+        "QuantityAvailable": 50,
+        "DigiKeyProductNumber": digikey_number,
+        **changes,
+    }
+
+
 def dk_offer(number: str, stock: int | None, **changes: Any) -> dict[str, Any]:
     stated = {} if stock is None else {"QuantityAvailableforPackageType": stock}
     return {"DigiKeyProductNumber": number, **stated, **changes}
