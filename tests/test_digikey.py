@@ -5,7 +5,9 @@ DigiKey: token handling, exact lookup, conversion of its answers.
 import dataclasses
 import json
 import stat
+import threading
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -471,3 +473,24 @@ def test_answer_without_products_is_a_failure(web: FakeWeb, digikey: DigiKey) ->
     with pytest.raises(SupplierError) as failure:
         digikey.search("x", 1, in_stock=False)
     assert failure.value.code is Code.BAD_RESPONSE
+
+
+def test_categories_are_loaded_once_across_threads(web: FakeWeb, digikey: DigiKey) -> None:
+    started = threading.Event()
+    finish = threading.Event()
+    tree = {"Categories": [{"CategoryId": 7, "Name": "Linear Regulators", "Children": []}]}
+
+    def slow(_request: Any) -> Any:
+        started.set()
+        finish.wait(timeout=5)
+        return answer(tree)
+
+    web.on("/categories", slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(digikey.categories, "regulators")
+        assert started.wait(timeout=5)
+        second = pool.submit(digikey.categories, "regulators")
+        finish.set()
+        assert first.result() == {"7": "Linear Regulators"}
+        assert second.result() == {"7": "Linear Regulators"}
+    assert len(web.sent_to("/categories")) == 1

@@ -61,9 +61,8 @@ def search(  # noqa: PLR0913 - the options of a search
     `category` has words of the names of categories, for suppliers that can search in those.
     When nothing fits all keywords, the first few of them are searched for.
     """
-    searched: dict[str, str] = {}
 
-    def ask(client: Any) -> model.Matches:
+    def ask(client: Any) -> tuple[model.Matches, str]:
         find = suppliers.need(client, "search").search
         notes, where = _in_category(client, category) if category else ([], {})
         matches, words = find(keywords, limit, in_stock=in_stock, **where), keywords
@@ -71,15 +70,14 @@ def search(  # noqa: PLR0913 - the options of a search
             if matches.total_matches != 0:
                 break
             matches, words = find(shorter, limit, in_stock=in_stock, **where), shorter
-        searched[client.name] = words
         if words != keywords and matches.parts:
             notes.append(f'Nothing fits every word. These parts fit "{words}".')
-        return dataclasses.replace(matches, notes=[*notes, *matches.notes])
+        return dataclasses.replace(matches, notes=[*notes, *matches.notes]), words
 
-    document = _ask_all(clients, keywords, ask)
-    for result in document["results"]:
-        if result["error"] is None:
-            missing = _missing_words(searched[result["supplier"]], result["parts"])
+    document, used = _ask_all(clients, keywords, ask)
+    for result, words in zip(document["results"], used, strict=True):
+        if result["error"] is None and words is not None:
+            missing = _missing_words(words, result["parts"])
             result["notes"] += _search_notes(result, limit, missing, in_stock=in_stock)
             if not parameters:
                 for found in result["parts"]:
@@ -163,14 +161,14 @@ def part(
     An exact part number lookup as a JSON document, of one manufacturer if it is given.
     `others` are suppliers that could have been asked too.
     """
-    left_out: list[str] = []
 
-    def ask(client: Any) -> model.Matches:
+    def ask(client: Any) -> tuple[model.Matches, list[str]]:
         matches = suppliers.need(client, "part").part(number)
-        left_out.extend(m for m in model.makers(matches.parts) if manufacturer)
-        return _only_by(manufacturer, matches)
+        found = model.makers(matches.parts) if manufacturer else []
+        return _only_by(manufacturer, matches), found
 
-    document = _ask_all(clients, number, ask)
+    document, makers_by_supplier = _ask_all(clients, number, ask)
+    left_out = [maker for found in makers_by_supplier if found for maker in found]
     if document["status"] == Status.NO_MATCH:
         also = f" Not asked: {', '.join(others)}." if others else ""
         if left_out:
@@ -234,25 +232,28 @@ def failure(error: Exception) -> dict[str, Any]:
     raise error
 
 
-def _ask_all(
-    clients: Sequence[Any], query: str, ask: Callable[[Any], model.Matches]
-) -> dict[str, Any]:
+def _ask_all[T](
+    clients: Sequence[Any], query: str, ask: Callable[[Any], tuple[model.Matches, T]]
+) -> tuple[dict[str, Any], list[T | None]]:
     """
-    Each supplier's result: the fields of `Matches`, or its `error` alone when it failed.
+    Each supplier's result: the fields of `Matches`, or its `error` alone when it failed,
+    paired with each call's auxiliary value (or None when it failed).
     """
 
-    def result(client: Any) -> dict[str, Any]:
+    def result(client: Any) -> tuple[dict[str, Any], T | None]:
         try:
-            matches = ask(client)
+            matches, extra = ask(client)
         except (SupplierError, OSError) as e:
-            return {"supplier": client.name, "error": failure(e)}
+            return {"supplier": client.name, "error": failure(e)}, None
         answer = {"supplier": client.name, "error": None, **dataclasses.asdict(matches)}
         answer["notes"] = [*matches.notes, *client.quota_notes()]
-        return answer
+        return answer, extra
 
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
-        results = list(pool.map(result, clients))
-    return {"status": str(_status(results)), "query": query, "results": results}
+        outcomes = list(pool.map(result, clients))
+    results = [entry for entry, _ in outcomes]
+    extras = [extra for _, extra in outcomes]
+    return {"status": str(_status(results)), "query": query, "results": results}, extras
 
 
 def _status(results: Sequence[dict[str, Any]]) -> Status:
