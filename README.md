@@ -12,6 +12,7 @@ You bring your own API keys (BYOK). AutomationDirect lookups work without one.
 | [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents | as a list | on its website | all but lists and barcodes |
 | [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo | | on its website | yes |
 | [LCSC](https://www.lcsc.com/agent/docs) | yes | yes | datasheet, photos | yes | on its website | no |
+| [McMaster-Carr](https://www.mcmaster.com/help/api/) | | yes | CAD, datasheets, images | | | no |
 | [AutomationDirect](https://www.automationdirect.com/api) | | yes | | | | yes |
 
 ## Install
@@ -36,6 +37,7 @@ is no cuttape server: a key is sent from your machine to the supplier that issue
 | `digikey_client_id`, `digikey_client_secret` | A production app with [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations on developer.digikey.com. Add Order Status, MyLists and Barcode to it if you want them, with the callback `https://localhost`. MyLists and Barcode also need `cuttape login` |
 | `mouser_api_key` | A [Search API](https://www.mouser.com/en/api-search/) key |
 | `lcsc_api_key`, `lcsc_api_secret` | An [application](https://www.lcsc.com/agent) with an LCSC account. Use the production keys, as the sandbox is not supported, and put your IP address on its allow list |
+| `mcmaster_username`, `mcmaster_password`, `mcmaster_certificate_password`, `mcmaster_certificate.pem` | McMaster-Carr, after approval by eprocurement@mcmaster.com. `openssl pkcs12 -in FILE.pfx -out mcmaster_certificate.pem` converts a certificate in a `.pfx` file |
 
 [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py) lists the
 keys of the optional `~/.config/cuttape/config.toml`. `suppliers = ["mouser", "digikey"]` are asked by
@@ -54,7 +56,8 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 | `cuttape cart new NUMBER=QUANTITY ...`, `cart show CART` | Makes or shows a cart, at DigiKey a list in MyLists. Orders nothing |
 | `cuttape order status ORDER`, `order list` | Shows orders, also those made on the website |
 | `cuttape barcode CODE` | Says what a DigiKey bag holds |
-| `cuttape plan NUMBER=QUANTITY ...` | Compares ways to buy a list of parts, by number of shipments and cost. Not with AutomationDirect |
+| `cuttape subscribe NUMBER`, `unsubscribe` | Edits the list of parts McMaster-Carr's API shows |
+| `cuttape plan NUMBER=QUANTITY ...` | Compares ways to buy a list of parts, by number of shipments and cost. Not with McMaster-Carr or AutomationDirect |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 
 `--from mouser,lcsc` or `--from all` chooses suppliers. `--json` prints one JSON document, whose
@@ -70,7 +73,8 @@ describes. `cuttape --help` lists the exit statuses.
 
 Calls are counted in `~/.cache/cuttape/` against each supplier's limits, over 24 hours, for this
 machine only. Part data is not stored. Read the suppliers' terms before publishing results or bulk
-lookups.
+lookups. McMaster-Carr wants written consent before its data is shared, so the MCP server offers it
+only with `agents = true` under `[mcmaster]`. An agent that can run commands can still use the CLI.
 
 ## Development
 

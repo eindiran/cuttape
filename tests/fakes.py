@@ -17,6 +17,8 @@ CREDENTIALS = {
     "mouser_api_key": "test-search-key/+",
     "lcsc_api_key": "test-lcsc-key",
     "lcsc_api_secret": "test-lcsc-secret/+",
+    "mcmaster_username": "a-user",
+    "mcmaster_password": "a-pass/+",
 }
 SECRETS = (CLIENT_ID, CLIENT_SECRET)
 

@@ -14,8 +14,8 @@ from cuttape.model import FileKind, RemoteFile
 from cuttape.transport import Request, Response, fetch_public, is_public, public_send
 
 SHEET = RemoteFile(FileKind.DATASHEET, "datasheet", url="https://x.example/a/../../evil.pdf")
-STEP = RemoteFile(FileKind.CAD, "3-D STEP", url="https://x.example/v1/cad/x.STEP")
-DWG = RemoteFile(FileKind.CAD, "2-D DWG", url="https://x.example/v1/cad/x.DWG")
+STEP = RemoteFile(FileKind.CAD, "3-D STEP", path="/v1/cad/x.STEP")
+DWG = RemoteFile(FileKind.CAD, "2-D DWG", path="/v1/cad/x.DWG")
 
 
 class Client:
@@ -38,7 +38,7 @@ def test_the_name_is_ours_and_stays_in_the_directory(tmp_path: Path) -> None:
     assert path.read_bytes() == b"%PDF-1.7 x"
     assert files.save(Client(b"ISO-10303-21;"), "4936K451", STEP, tmp_path).suffix == ".step"
     assert files.save(Client(b"AC1032"), "4936K451", DWG, tmp_path).suffix == ".dwg"
-    other = RemoteFile(FileKind.CAD, "3-D SAT", url="https://x.example/v1/cad/x.SAT")
+    other = RemoteFile(FileKind.CAD, "3-D SAT", path="/v1/cad/x.SAT")
     assert files.save(Client(b"700 0 1"), "4936K451", other, tmp_path).suffix == ".sat"
     names = {files.save(Client(b"%PDF-"), n, SHEET, tmp_path).name for n in ("DS1307", "DS1307+")}
     assert len(names) == 2
@@ -85,7 +85,7 @@ def test_a_cad_file_has_the_promised_format(tmp_path: Path) -> None:
 
 
 def test_files_with_one_label_get_different_names() -> None:
-    photo = RemoteFile(FileKind.IMAGE, "Image", url="https://x.example/v1/images/a.png")
+    photo = RemoteFile(FileKind.IMAGE, "Image", path="/v1/images/a.png")
     found = files.chosen([photo, photo, photo], None, None)
     assert [f.label for f in found] == ["Image", "Image #2", "Image #3"]
 

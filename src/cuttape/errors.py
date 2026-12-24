@@ -17,6 +17,8 @@ class Code(StrEnum):
     AUTH = "auth"
     FORBIDDEN = "forbidden"
     NOT_FOUND = "not_found"
+    # McMaster-Carr shows a part only to accounts that have subscribed to it.
+    NOT_SUBSCRIBED = "not_subscribed"
     REJECTED = "rejected"
     RATE_LIMITED = "rate_limited"
     DAILY_QUOTA = "daily_quota"

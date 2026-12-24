@@ -13,6 +13,9 @@ site = "US"
 language = "en"
 currency = "USD"
 redirect_uri = "https://localhost"  # the OAuth callback of your DigiKey app, for `cuttape login`
+
+[mcmaster]
+agents = true            # offer McMaster-Carr to agents; its terms want written consent
 ```
 
 `CUTTAPE_SUPPLIERS=digikey,mouser` in the environment replaces `suppliers` for one run, and turns
@@ -58,7 +61,16 @@ class DigiKeySettings:
     redirect_uri: str = "https://localhost"
 
 
-_TABLES = {"digikey": DigiKeySettings}
+@dataclass(frozen=True)
+class McMasterSettings:
+    """
+    The `[mcmaster]` table.
+    """
+
+    agents: bool = False
+
+
+_TABLES = {"digikey": DigiKeySettings, "mcmaster": McMasterSettings}
 
 
 @dataclass(frozen=True)
@@ -71,6 +83,7 @@ class Config:
     state_dir: Path
     digikey: DigiKeySettings = field(default_factory=DigiKeySettings)
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ, repr=False)
+    mcmaster: McMasterSettings = field(default_factory=McMasterSettings)
     # Asked by default, the preferred first.
     suppliers: tuple[str, ...] = ("digikey",)
     # Whether the user set `suppliers`, so that their order says something.
@@ -127,11 +140,14 @@ class Config:
 
 def _checked(path: Path, table: str, key: str, value: Any) -> Any:
     """
-    A setting of the right type. `redirect_uri` is an address, and the others go into HTTP
-    headers.
+    A setting of the right type. `agents` is a switch, `redirect_uri` is an address, and the
+    others go into HTTP headers.
     """
     name = f"{path}: {table}.{key}"
-    if key == "redirect_uri":
+    if key == "agents":
+        if not isinstance(value, bool):
+            raise ConfigError(f"{name} must be true or false")
+    elif key == "redirect_uri":
         if not isinstance(value, str) or not value.startswith("https://"):
             raise ConfigError(f"{name} must be an https address")
     elif not isinstance(value, str) or not value.isalnum() or not value.isascii():

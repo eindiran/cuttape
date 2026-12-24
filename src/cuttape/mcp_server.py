@@ -20,7 +20,7 @@ from cuttape import files, lookup, plan, suppliers
 from cuttape.config import Config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.model import FileKind, RelatedKind
-from cuttape.suppliers import SUPPLIERS, Connect
+from cuttape.suppliers import SUPPLIERS, Connect, mcmaster
 from cuttape.transport import Effect
 
 # Some clients cut this at 2048 characters, with the suppliers filled in. What is about one tool
@@ -53,6 +53,10 @@ another supplier would save when that is much."""
 _BY_OFFER = "take a part from the supplier with the better offer."
 _OFF = "Turned off by the user. Propose nothing from there, and do not get its data in another way."
 _NO_KEYS = "Keys are missing."
+_NO_CONSENT = (
+    "The user has not allowed it for agents (`agents` under [mcmaster] in the config). Do not get "
+    "its data in another way."
+)
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 _SAVE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
 
@@ -122,10 +126,12 @@ def _listed(value: object) -> list[Any]:
 def offered(config: Config) -> list[str]:
     """
     The suppliers agents may use, the preferred first: those that are set up, and the default
-    ones, whose errors say what is missing.
+    ones, whose errors say what is missing. McMaster-Carr's terms want its consent before data
+    is shared, so the user has to turn it on.
     """
     on = suppliers.enabled(config)
-    return [n for n in on if n in config.suppliers or suppliers.ready(config, n)]
+    allowed = [n for n in on if n != mcmaster.NAME or config.mcmaster.agents]
+    return [n for n in allowed if n in config.suppliers or suppliers.ready(config, n)]
 
 
 def _not_offered(config: Config, names: Sequence[str]) -> dict[str, str]:
@@ -137,7 +143,12 @@ def _not_offered(config: Config, names: Sequence[str]) -> dict[str, str]:
     for name in SUPPLIERS:
         if name in names:
             continue
-        reasons[name] = _OFF if name not in on else _NO_KEYS
+        if name not in on:
+            reasons[name] = _OFF
+        elif not suppliers.ready(config, name):
+            reasons[name] = _NO_KEYS
+        else:
+            reasons[name] = _NO_CONSENT
     return reasons
 
 

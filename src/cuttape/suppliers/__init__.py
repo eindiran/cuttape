@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape.config import ONLY_VARIABLE
 from cuttape.errors import Code, ConfigError, SupplierError
 from cuttape.state import Limits, RateLimiter
-from cuttape.suppliers import automationdirect, base, digikey, lcsc, mouser
+from cuttape.suppliers import automationdirect, base, digikey, lcsc, mcmaster, mouser
 from cuttape.transport import Effect, Transport, urllib_send
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ FEATURES: dict[str, type] = {
     "part": base.LooksUp,
     "files": base.HasFiles,
     "related": base.HasRelated,
+    "subscriptions": base.HasSubscriptions,
     "cart": base.HasCart,
     "order status": base.ShowsOrders,
     "order list": base.ListsOrders,
@@ -52,6 +53,17 @@ SUPPLIERS: dict[str, Entry] = {
     ),
     mouser.NAME: Entry(mouser.Mouser, mouser.LIMITS, ("mouser_api_key",)),
     lcsc.NAME: Entry(lcsc.Lcsc, lcsc.LIMITS, ("lcsc_api_key", "lcsc_api_secret")),
+    mcmaster.NAME: Entry(
+        mcmaster.McMaster,
+        mcmaster.LIMITS,
+        (
+            "mcmaster_username",
+            "mcmaster_password",
+            "mcmaster_certificate_password",
+            "mcmaster_certificate.pem",
+        ),
+        not_planned="McMaster-Carr's prices can be for packs, and its stock is not stated",
+    ),
     automationdirect.NAME: Entry(
         automationdirect.AutomationDirect,
         automationdirect.LIMITS,
@@ -69,8 +81,9 @@ def connect(config: Config, name: str, allow: Collection[Effect] = (Effect.READ,
     The client of a supplier. A missing credential shows only when it is used.
     """
     entry = SUPPLIERS[name]
+    send = mcmaster.CertificateSend(config) if name == mcmaster.NAME else urllib_send
     limiter = RateLimiter(config.state_dir / f"{name}_calls.json", entry.limits)
-    return entry.client(config, Transport(limiter, urllib_send, allow=allow))
+    return entry.client(config, Transport(limiter, send, allow=allow))
 
 
 def known(names: Sequence[str]) -> list[str]:
@@ -184,7 +197,10 @@ def _state(config: Config, names: Sequence[str]) -> tuple[list[str], list[str]]:
     missing, problems = [], []
     for name in names:
         try:
-            config.credential(name)
+            if name.endswith(".pem"):
+                config.private_file(name)
+            else:
+                config.credential(name)
         except SupplierError as e:
             path = config.config_dir / name
             if path.exists() and path.stat().st_size:

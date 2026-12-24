@@ -113,7 +113,7 @@ def _extension(file: RemoteFile, response: Response) -> str:
     found = next((e for start, e in _SIGNATURES if body.startswith(start)), None)
     if body.startswith(b"RIFF") and body[8:12] == b"WEBP":
         found = "webp"
-    address = urllib.parse.urlsplit(file.url or "").path
+    address = urllib.parse.urlsplit(file.url or file.path or "").path
     suffix = Path(address).suffix.lstrip(".").lower().replace("stp", "step")
     # A file whose address names a format that can be recognized has to be of that format.
     promised = suffix if suffix in {e for _, e in _SIGNATURES} else None

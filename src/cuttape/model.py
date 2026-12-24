@@ -102,13 +102,14 @@ class FileKind(StrEnum):
 @dataclass(frozen=True)
 class RemoteFile:
     """
-    A file a supplier has for a part, with a public address.
+    A file a supplier has for a part. It has a public `url`, or a `path` in the supplier's API.
     """
 
     kind: FileKind
     # What tells files of one kind apart, such as "3-D STEP".
     label: str
     url: str | None = None
+    path: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from mcp import Client
 
-from cuttape.config import Config
+from cuttape.config import Config, McMasterSettings
 from cuttape.errors import ConfigError
 from cuttape.mcp_server import build
 from cuttape.suppliers import Connect, digikey
@@ -67,6 +67,18 @@ def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect
     assert [n for n, t in tools.items() if not t.annotations.read_only_hint] == ["download_file"]
 
 
+def test_mcmaster_is_offered_only_when_the_user_allows_it(config: Config, connect: Connect) -> None:
+    assert "mcmaster" not in json.dumps(_tools(config, connect)["get_part"].input_schema)
+    consented = dataclasses.replace(config, mcmaster=McMasterSettings(agents=True))
+    # Set up without its certificate, it is not.
+    assert "mcmaster" not in json.dumps(_tools(consented, connect)["get_part"].input_schema)
+    for name in ("mcmaster_certificate.pem", "mcmaster_certificate_password"):
+        path = config.config_dir / name
+        path.write_text("x", encoding="utf-8")
+        path.chmod(0o600)
+    assert "mcmaster" in json.dumps(_tools(consented, connect)["get_part"].input_schema)
+
+
 def test_agents_learn_the_ranking_and_what_is_off(config: Config, connect: Connect) -> None:
     unranked = build(config, connect).instructions or ""
     assert "The user has not said which to prefer." in unranked
@@ -91,6 +103,10 @@ def test_agents_learn_the_ranking_and_what_is_off(config: Config, connect: Conne
 
 
 def test_no_text_is_so_long_that_clients_cut_it(config: Config, connect: Connect) -> None:
+    for name in ("mcmaster_certificate.pem", "mcmaster_certificate_password"):
+        path = config.config_dir / name
+        path.write_text("x", encoding="utf-8")
+        path.chmod(0o600)
     (config.config_dir / "lcsc_api_key").unlink()
     every_line = dataclasses.replace(
         config,
@@ -100,6 +116,7 @@ def test_no_text_is_so_long_that_clients_cut_it(config: Config, connect: Connect
     )
     instructions = build(every_line, connect).instructions or ""
     assert "Keys are missing" in instructions
+    assert "The user has not allowed it" in instructions
     assert len(instructions) < 2048
     assert all(len(t.description) < 2048 for t in _tools(config, connect).values())
 
@@ -108,7 +125,7 @@ def test_agents_learn_why_a_supplier_is_not_there(config: Config, connect: Conne
     (config.config_dir / "lcsc_api_key").unlink()
     without = dataclasses.replace(config, disabled=("mouser",))
     instructions = build(without, connect).instructions or ""
-    assert "Not here: lcsc. Keys are missing" in instructions
+    assert "Not here: lcsc, mcmaster. Keys are missing" in instructions
     for tool, arguments, reason in (
         ("get_part", {"part_number": "x", "suppliers": ["digikey", "lcsc"]}, "Keys are missing"),
         ("list_files", {"part_number": "x", "supplier": "mouser"}, "Turned off by the user"),
@@ -116,6 +133,11 @@ def test_agents_learn_why_a_supplier_is_not_there(config: Config, connect: Conne
         result = _call(without, connect, tool, arguments)
         assert result.is_error
         assert reason in result.content[0].text
+    for name in ("mcmaster_certificate.pem", "mcmaster_certificate_password"):
+        (config.config_dir / name).write_text("x", encoding="utf-8")
+    assert "Not here: mcmaster. The user has not allowed it" in (
+        build(without, connect).instructions or ""
+    )
 
 
 def test_a_supplier_without_search_is_only_offered_for_part_numbers(
