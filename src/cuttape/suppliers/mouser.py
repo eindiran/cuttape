@@ -18,7 +18,15 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import Client, linked_files, numbered, one_part, part_files, texts
+from cuttape.suppliers.base import (
+    Client,
+    linked_files,
+    numbered,
+    one_currency,
+    one_part,
+    part_files,
+    texts,
+)
 from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
@@ -396,17 +404,17 @@ class Mouser(Client):
     def _matches(
         self, products: Sequence[dict[str, Any]], total: int, notes: list[str]
     ) -> model.Matches:
-        currencies = {
-            model.text(entry.get("Currency"))
+        currency = one_currency(
+            entry.get("Currency")
             for product in products
             for entry in model.mappings(product.get("PriceBreaks"))
-        }
+        )
         return model.Matches(
             total_matches=total,
             retrieved_at=model.timestamp(self._now()),
             may_be_stale_hours=None,
             # The account decides the currency, so all prices have the same one.
-            currency=currencies.pop() if len(currencies) == 1 else None,
+            currency=currency,
             notes=notes,
             parts=[_part(p) for p in products],
         )

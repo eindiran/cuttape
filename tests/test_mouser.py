@@ -128,6 +128,15 @@ def test_price(web: FakeWeb, mouser: Mouser, entry: dict[str, Any], price: float
     assert mouser.part("REG1117-33").parts[0].offers[0].price_breaks == [(1, price)]
 
 
+def test_currency_ignores_missing_entries_and_drops_mixed(web: FakeWeb, mouser: Mouser) -> None:
+    missing = product(PriceBreaks=[{"Quantity": 1, "Price": "$0.56", "Currency": None}])
+    web.on(KEYWORD, found(missing, product()))
+    assert mouser.search("regulator", 5, in_stock=False).currency == "USD"
+    euros = product(PriceBreaks=[{"Quantity": 1, "Price": "0.56", "Currency": "EUR"}])
+    web.on(KEYWORD, found(euros, product()))
+    assert mouser.search("regulator", 5, in_stock=False).currency is None
+
+
 @pytest.mark.parametrize(
     ("message", "status", "code"),
     [

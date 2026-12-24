@@ -383,6 +383,14 @@ def texts(values: Iterable[Any]) -> list[str]:
     return [value for value in map(model.text, values) if value]
 
 
+def one_currency(values: Iterable[Any]) -> str | None:
+    """
+    The currency when every stated one agrees, or None when none is stated or they differ.
+    """
+    found = set(texts(values))
+    return found.pop() if len(found) == 1 else None
+
+
 def linked_files(datasheet: Any, images: Iterable[Any]) -> list[model.RemoteFile]:
     """
     The files behind a datasheet link and image links, leaving out what is no web address.
