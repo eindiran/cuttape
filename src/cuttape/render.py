@@ -19,6 +19,10 @@ def shown(value: object) -> str:
     return "unknown" if value is None else str(value)
 
 
+def _amount(value: float | None, currency: str | None) -> str:
+    return "unknown" if value is None else f"{value:.2f} {currency or ''}".rstrip()
+
+
 def error(problem: Mapping[str, Any]) -> str:
     """
     One line for an `error` object.
@@ -63,6 +67,7 @@ def _part(part: Mapping[str, Any], currency: str | None) -> Iterator[str]:
         f"lifecycle {shown(part['lifecycle'])}"
     )
     yield from (f"    note: {note}" for note in part["notes"])
+    yield from (f"    {name}: {value}" for name, value in (part.get("parameters") or {}).items())
     for offer in part["offers"]:
         packaging = f" ({offer['packaging']})" if offer["packaging"] else ""
         multiple = f", multiple {offer['order_multiple']}" if offer["order_multiple"] else ""
@@ -80,6 +85,26 @@ def _part(part: Mapping[str, Any], currency: str | None) -> Iterator[str]:
     yield f"    product {shown(part['product_url'])}"
     if part["datasheet_url"]:
         yield f"    datasheet {part['datasheet_url']}"
+
+
+def related(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    The substitutes or accessories of a part.
+    """
+    parts = document["parts"]
+    yield f"{document['kind']} of {document['number']}: {len(parts) or 'none listed'}"
+    yield from (f"  note: {note}" for note in document["notes"])
+    for part in parts:
+        yield (
+            f"  {shown(part['manufacturer_part_number'])}  {shown(part['manufacturer'])}"
+            f"  ({part['relation']})"
+        )
+        yield f"    {shown(part['description'])}"
+        yield (
+            f"    stock {shown(part['stock'])}, from "
+            f"{_amount(part['unit_price'], document['currency'])}, "
+            f"{', '.join(part['supplier_part_numbers'])}"
+        )
 
 
 def files(document: Mapping[str, Any]) -> Iterator[str]:

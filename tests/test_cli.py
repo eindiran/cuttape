@@ -26,6 +26,7 @@ from fakes import (
     dk_details,
     dk_error,
     dk_keyword,
+    dk_link,
     dk_offer,
     dk_product,
 )
@@ -216,6 +217,30 @@ def test_search_says_which_words_nothing_shown_has(
         assert ("6.00mm" in note) is any(c.isdigit() for c in missing)
     else:
         assert "Add words" in note
+
+
+def test_related(web: FakeWeb, run: Run) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    link = dk_link("LM358", "LM-ND", SubstituteType="Similar")
+    web.on("/substitutions", answer({"ProductSubstitutes": [link]}), answer({}))
+    code, out = run("related", "REG1117-33")
+    assert code == 0
+    assert "substitutes of 497-1-1-ND: 1\n  LM358  onsemi  (Similar)" in out
+    assert "stock 50, from 0.26" in out
+    code, out = run("related", "REG1117-33")
+    assert (code, "none listed" in out) == (1, True)
+
+
+def test_parameters_are_shown_when_asked_for(web: FakeWeb, run: Run) -> None:
+    shaped = dk_product(Parameters=[{"ParameterText": "Shape", "ValueText": "Diametric"}])
+    web.on(DK_KEYWORD_PATH, dk_keyword(shaped, total=1))
+    (result,) = run("search", "diametric", "--json")[1]["results"]
+    assert "parameters" not in result["parts"][0]
+    # The word is only in the parameters, so it is no loose match.
+    assert result["notes"] == []
+    assert "    Shape: Diametric\n" in run("search", "diametric", "--parameters")[1]
+    web.on(DK_DETAILS_PATH, dk_details(shaped))
+    assert "    Shape: Diametric\n" in run("part", "REG1117-33")[1]
 
 
 def test_filtered_pages_do_not_claim_to_be_complete(web: FakeWeb, run: Run) -> None:

@@ -63,6 +63,8 @@ def test_every_request_this_program_can_make() -> None:
         ("read", "POST", f"{digikey}/keyword"),
         ("read", "GET", f"{digikey}/{{number}}/productdetails"),
         ("read", "GET", f"{digikey}/{{number}}/media"),
+        ("read", "GET", f"{digikey}/{{number}}/substitutions"),
+        ("read", "GET", f"{digikey}/{{number}}/associations"),
         ("read", "POST", f"{mouser}/search/keyword"),
         ("read", "POST", f"{mouser}/search/partnumber"),
     }

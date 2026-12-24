@@ -47,6 +47,16 @@ class Api(Endpoint):
         "https://api.digikey.com/products/v4/search/{number}/productdetails",
         Effect.READ,
     )
+    SUBSTITUTES = (
+        "GET",
+        "https://api.digikey.com/products/v4/search/{number}/substitutions",
+        Effect.READ,
+    )
+    ASSOCIATIONS = (
+        "GET",
+        "https://api.digikey.com/products/v4/search/{number}/associations",
+        Effect.READ,
+    )
     MEDIA = ("GET", "https://api.digikey.com/products/v4/search/{number}/media", Effect.READ)
 
 
@@ -61,6 +71,13 @@ _KEYWORD_AGE_H = 24
 # A token is renewed this long before it expires (seconds). They last about 10 minutes.
 _RENEW_EARLY_S = 60.0
 _MAX_LABEL_CHARS = 80
+_ASSOCIATIONS = {
+    "MatingProducts": "mating part",
+    "AssociatedProducts": "accessory",
+    "ForUseWithProducts": "for use with",
+    "Kits": "kit with it",
+}
+_SITE = "https://www.digikey.com"
 _MEDIA_KINDS = {
     "Datasheets": model.FileKind.DATASHEET,
     "Product Photos": model.FileKind.IMAGE,
@@ -232,6 +249,48 @@ class DigiKey:
         """
         return fetch_public(file.url or "")
 
+    def related(self, number: str, kind: model.RelatedKind, limit: int) -> model.Related:
+        """
+        The substitutes or accessories that DigiKey lists for the one part with this number,
+        up to `limit` of each relation.
+        """
+        found, _, _, notes = self._numbered(number)
+        own = _own_number(one_part(found, number, _numbers, _part))
+        substitutes = kind is model.RelatedKind.SUBSTITUTES
+        try:
+            # Other makers can use the manufacturer's number.
+            answer = self._call(Api.SUBSTITUTES if substitutes else Api.ASSOCIATIONS, number=own)
+        except SupplierError as e:
+            if e.code is not Code.NOT_FOUND:
+                raise
+            answer = {}
+        if substitutes:
+            linked = [
+                (model.text(p.get("SubstituteType")) or "substitute", p)
+                for p in model.mappings(answer.get("ProductSubstitutes"))
+            ]
+        else:
+            groups = model.mapping(answer.get("ProductAssociations"))
+            linked = [
+                (relation, p)
+                for key, relation in _ASSOCIATIONS.items()
+                for p in model.mappings(groups.get(key))
+            ]
+        parts = _related(linked)
+        shown: list[model.RelatedPart] = []
+        for relation in dict.fromkeys(p.relation for p in parts):
+            same = [p for p in parts if p.relation == relation]
+            shown += same[:limit]
+            if len(same) > limit:
+                notes = [*notes, f'Only {limit} of {len(same)} with the relation "{relation}".']
+        return model.Related(
+            number=own,
+            retrieved_at=model.timestamp(self._now()),
+            currency=_currency(answer),
+            notes=notes,
+            parts=shown,
+        )
+
     def _numbered(
         self, number: str
     ) -> tuple[list[dict[str, Any]], dict[str, Any], int | None, list[str]]:
@@ -344,7 +403,7 @@ def _numbers(product: dict[str, Any]) -> list[str]:
 def _own_number(product: dict[str, Any]) -> str:
     """
     The number to ask DigiKey for more about a product by. The listings of third-party sellers
-    have fewer files than its own.
+    have fewer files and links than its own.
     """
     own = [
         v.get("DigiKeyProductNumber")
@@ -424,7 +483,49 @@ def _part(product: dict[str, Any]) -> model.Part:
         product_url=model.url(product.get("ProductUrl")),
         datasheet_url=model.url(product.get("DatasheetUrl")),
         offers=offers,
+        notes=_notes(product),
+        parameters=_parameters(product),
     )
+
+
+def _related(linked: Sequence[tuple[str, dict[str, Any]]]) -> list[model.RelatedPart]:
+    """
+    One entry for each relation and part. DigiKey lists each packaging on its own.
+    """
+    groups: dict[tuple[str, str | None, str | None], list[dict[str, Any]]] = {}
+    for relation, product in linked:
+        maker = model.text(model.mapping(product.get("Manufacturer")).get("Name"))
+        key = (relation, maker, model.text(product.get("ManufacturerProductNumber")))
+        groups.setdefault(key, []).append(product)
+    parts = []
+    for (relation, maker, number), products in groups.items():
+        stocks = [model.count(p.get("QuantityAvailable")) for p in products]
+        prices = [_written_price(p.get("UnitPrice")) for p in products]
+        address = model.text(products[0].get("ProductUrl")) or ""
+        parts.append(
+            model.RelatedPart(
+                relation=relation,
+                manufacturer=maker,
+                manufacturer_part_number=number,
+                description=model.text(products[0].get("Description")),
+                stock=max((s for s in stocks if s is not None), default=None),
+                unit_price=min((p for p in prices if p is not None), default=None),
+                supplier_part_numbers=texts(p.get("DigiKeyProductNumber") for p in products),
+                # Those of substitutes have no host.
+                product_url=model.url(f"{_SITE}{address}" if address[:1] == "/" else address),
+            )
+        )
+    return parts
+
+
+def _written_price(value: Any) -> float | None:
+    """
+    A price that comes as text, such as "0.26". A "0" stands for one that is not stated.
+    """
+    try:
+        return model.price(float(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _media(answer: dict[str, Any]) -> tuple[list[model.RemoteFile], list[str]]:
@@ -448,3 +549,27 @@ def _media(answer: dict[str, Any]) -> tuple[list[model.RemoteFile], list[str]]:
             )
         )
     return files, notes
+
+
+def _notes(product: dict[str, Any]) -> list[str]:
+    """
+    What can make buying the part a mistake.
+    """
+    notes = []
+    if last := model.text(product.get("DateLastBuyChance")):
+        notes.append(f"Last chance to buy: {last[:10]}.")
+    if product.get("Ncnr") is True:
+        notes.append("An order of it cannot be canceled, and it cannot be returned.")
+    if any(v.get("TariffActive") is True for v in model.mappings(product.get("ProductVariations"))):
+        notes.append("DigiKey marks it as subject to a tariff: the price at checkout can differ.")
+    return notes
+
+
+def _parameters(product: dict[str, Any]) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for entry in model.mappings(product.get("Parameters")):
+        name, value = model.text(entry.get("ParameterText")), model.text(entry.get("ValueText"))
+        # A dash stands for a value that is not stated.
+        if name and value and value != "-":
+            found[name] = f"{found[name]}, {value}" if name in found else value
+    return found

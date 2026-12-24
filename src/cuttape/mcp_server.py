@@ -19,7 +19,7 @@ from pydantic import Field
 from cuttape import files, lookup, suppliers
 from cuttape.config import Config
 from cuttape.errors import ConfigError, SupplierError
-from cuttape.model import FileKind
+from cuttape.model import FileKind, RelatedKind
 from cuttape.suppliers import SUPPLIERS, Connect
 from cuttape.transport import Effect
 
@@ -190,6 +190,13 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
             int, Field(description="Most parts per supplier.", ge=1, le=lookup.MAX_LIMIT)
         ] = lookup.DEFAULT_LIMIT,
         in_stock: Annotated[bool, Field(description="Only parts in stock.")] = False,
+        parameters: Annotated[
+            bool,
+            Field(
+                description="Add DigiKey's ratings and dimensions of each part. Long: use a low "
+                "limit. get_part always has them."
+            ),
+        ] = False,
     ) -> dict[str, Any]:
         """
         Search parts by keywords, such as a value, a package or part of a part number. For a
@@ -200,6 +207,7 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
             keywords.strip(),
             limit,
             in_stock=in_stock,
+            parameters=parameters,
         )
 
     def get_part(
@@ -215,8 +223,8 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
     ) -> dict[str, Any]:
         """
         Look up one exact part number. Several parts come back when several manufacturers
-        use it: give the manufacturer when known. A description does not hold every rating and
-        dimension: the datasheet does.
+        use it: give the manufacturer when known. parameters are DigiKey's ratings and
+        dimensions, since a description does not hold all of them.
 
         An order is filled from one offer. A part's stock is that of its largest single offer,
         which can be a third party's or have a high minimum. To price a quantity, take an offer
@@ -282,9 +290,42 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
             "not_downloaded": others,
         }
 
+    with_related = [n for n in names if n in suppliers.having("related")]
+    Linked = Annotated[  # noqa: N806 - a type
+        Literal[*with_related or names],  # ty: ignore[invalid-type-form]
+        Field(description="Whose links to use."),
+    ]
+
+    def find_related(
+        part_number: Number,
+        kind: Annotated[
+            RelatedKind,
+            Field(
+                description="substitutes, or accessories: mating parts, parts that complete it, "
+                "what it is for use with, and kits."
+            ),
+        ],
+        supplier: Linked = (with_related or names)[0],
+        limit: Annotated[
+            int, Field(description="Most parts of each relation.", ge=1, le=lookup.MAX_LIMIT)
+        ] = lookup.DEFAULT_LIMIT,
+    ) -> dict[str, Any]:
+        """
+        List the substitutes or accessories a supplier links to one part, for a part that is sold
+        out or a connector that needs its counterpart and contacts. A substitute can differ in
+        ratings, pins or size: compare the parameters of both with get_part, and the datasheets.
+        An empty list only means that the supplier has linked nothing.
+        """
+        try:
+            found = lookup.related(clients[supplier], part_number.strip(), kind, limit)
+        except (SupplierError, OSError) as e:
+            return {"status": "failed", "error": lookup.failure(e)}
+        return {**found, "error": None}
+
     for tool, able, annotations in (
         (search_parts, names, _READ),
         (get_part, names, _READ),
+        (find_related, with_related, _READ),
         (list_files, with_files, _READ),
         (download_file, with_files, _SAVE),
     ):

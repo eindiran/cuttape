@@ -12,6 +12,7 @@ import pytest
 
 from cuttape.config import Config
 from cuttape.errors import Code, SupplierError
+from cuttape.model import RelatedKind
 from cuttape.suppliers import Connect
 from cuttape.suppliers.digikey import DigiKey
 from cuttape.transport import Effect
@@ -27,6 +28,7 @@ from fakes import (
     dk_details,
     dk_error,
     dk_keyword,
+    dk_link,
     dk_offer,
     dk_product,
     token,
@@ -124,6 +126,23 @@ def test_details_are_converted(web: FakeWeb, digikey: DigiKey) -> None:
     assert cut_tape.supplier_part_number == "497-1-1-ND"
     assert (cut_tape.stock, cut_tape.min_order_quantity) == (7321, 1)
     assert cut_tape.price_breaks == [(1, 0.55), (10, 0.482)]
+
+
+def test_parameters_and_purchase_notes(web: FakeWeb, digikey: DigiKey) -> None:
+    values = (("Shape", "Cylindrical"), ("Grade", "-"), ("Feature", "A"), ("Feature", "B"))
+    product = dk_product(
+        Parameters=[{"ParameterText": name, "ValueText": value} for name, value in values],
+        DateLastBuyChance="2027-03-01T00:00:00Z",
+        Ncnr=True,
+    )
+    product["ProductVariations"][1]["TariffActive"] = True
+    web.on(DK_DETAILS_PATH, dk_details(product), dk_details())
+    part = digikey.part("REG1117-33").parts[0]
+    assert part.parameters == {"Shape": "Cylindrical", "Feature": "A, B"}
+    assert [note.split()[0] for note in part.notes] == ["Last", "An", "DigiKey"]
+    assert "2027-03-01." in part.notes[0]
+    plain = digikey.part("REG1117-33").parts[0]
+    assert (plain.notes, plain.parameters) == ([], {})
 
 
 def test_missing_values_are_unknown(web: FakeWeb, digikey: DigiKey) -> None:
@@ -379,6 +398,44 @@ def test_files_are_asked_for_by_digikeys_own_listing(web: FakeWeb, digikey: Digi
     web.on(DK_DETAILS_PATH, dk_details(product))
     digikey.files("REG1117-33")
     assert web.requests[-1].url.endswith("/497-1-1-ND/media")
+
+
+def test_substitutes_are_one_entry_per_part(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    links = [
+        dk_link("LM358", "LM-TR-ND", SubstituteType="Similar"),
+        dk_link("LM358", "LM-CT-ND", SubstituteType="Similar", QuantityAvailable=70),
+        without(
+            dk_link("X60", "X-ND", SubstituteType="Similar", UnitPrice="0"), "QuantityAvailable"
+        ),
+        dk_link("Y1", "Y-ND", SubstituteType="Direct"),
+    ]
+    web.on("/substitutions", answer({"ProductSubstitutes": links}))
+    found = digikey.related("REG1117-33", RelatedKind.SUBSTITUTES, 1)
+    assert web.requests[-1].url.endswith("/497-1-1-ND/substitutions")
+    assert [(p.relation, p.manufacturer_part_number) for p in found.parts] == [
+        ("Similar", "LM358"),
+        ("Direct", "Y1"),
+    ]
+    first = found.parts[0]
+    assert (first.stock, first.unit_price) == (70, 0.26)
+    assert first.supplier_part_numbers == ["LM-TR-ND", "LM-CT-ND"]
+    assert first.product_url == "https://www.digikey.com/en/products/detail/x/LM358/1"
+    assert found.notes == ['Only 1 of 2 with the relation "Similar".']
+    unpriced = digikey.related("REG1117-33", RelatedKind.SUBSTITUTES, 5).parts[1]
+    assert (unpriced.stock, unpriced.unit_price) == (None, None)
+
+
+def test_accessories_say_how_they_are_related(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    groups = {"Kits": [dk_link("KIT", "K-ND")], "MatingProducts": [dk_link("B4B", "B-ND")]}
+    web.on("/associations", answer({"ProductAssociations": groups}), dk_error(404, "Not Found"))
+    found = digikey.related("REG1117-33", RelatedKind.ACCESSORIES, 5)
+    assert [(p.relation, p.manufacturer_part_number) for p in found.parts] == [
+        ("mating part", "B4B"),
+        ("kit with it", "KIT"),
+    ]
+    assert digikey.related("REG1117-33", RelatedKind.ACCESSORIES, 5).parts == []
 
 
 def test_answer_without_products_is_a_failure(web: FakeWeb, digikey: DigiKey) -> None:

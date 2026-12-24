@@ -44,8 +44,9 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 
 | Command | Does |
 | --- | --- |
-| `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock` |
+| `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock`, `--parameters` |
 | `cuttape part NUMBER` | Looks up one manufacturer or supplier number. `--manufacturer NAME` |
+| `cuttape related NUMBER` | Lists DigiKey's substitutes, or mating parts and the like with `--kind accessories` |
 | `cuttape files NUMBER`, `download NUMBER` | Lists or saves files. `--kind cad`, `--match step` |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 

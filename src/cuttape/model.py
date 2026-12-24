@@ -64,6 +64,8 @@ class Part:
     offers: list[Offer]
     # What the supplier says about buying it, such as a region limit or a replacement.
     notes: list[str] = field(default_factory=list)
+    # Ratings and dimensions by name, in the supplier's words. None where cuttape gets none.
+    parameters: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,48 @@ class PartFiles:
     number: str
     notes: list[str]
     files: list[RemoteFile]
+
+
+class RelatedKind(StrEnum):
+    """
+    What to look for around a part.
+    """
+
+    SUBSTITUTES = "substitutes"
+    # Parts that mate with it or complete it, what it is for, and kits with it.
+    ACCESSORIES = "accessories"
+
+
+@dataclass(frozen=True)
+class RelatedPart:
+    """
+    A part that the supplier links to another one.
+    """
+
+    # In the supplier's words, such as "Similar" or "mating part".
+    relation: str
+    manufacturer: str | None
+    manufacturer_part_number: str | None
+    description: str | None
+    # The most that one packaging has.
+    stock: int | None
+    # For the smallest quantity.
+    unit_price: float | None
+    supplier_part_numbers: list[str]
+    product_url: str | None
+
+
+@dataclass(frozen=True)
+class Related:
+    """
+    The parts around the one part `number`, which is the supplier's own number of it.
+    """
+
+    number: str
+    retrieved_at: str
+    currency: str | None
+    notes: list[str]
+    parts: list[RelatedPart]
 
 
 def makers(parts: Iterable[Part]) -> list[str]:
