@@ -63,7 +63,7 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 | `cuttape barcode CODE` | Says what a DigiKey bag holds |
 | `cuttape subscribe NUMBER`, `unsubscribe` | Edits the list of parts McMaster-Carr's API shows |
 | `cuttape plan NUMBER=QUANTITY ...` | Compares ways to buy a list of parts, by number of shipments and cost. Not with McMaster-Carr or AutomationDirect |
-| `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
+| `cuttape mcp` | Serves agents over stdio |
 
 `--from mouser,lcsc` or `--from all` chooses suppliers. `--json` prints one JSON document, whose
 fields [model.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/model.py)
@@ -74,13 +74,12 @@ describes. `cuttape --help` lists the exit statuses.
 - `part` returns DigiKey's current data, except for numbers that several manufacturers use:
   those come from its keyword search and can be 24 hours old.
 
-## Antigravity
+## Agents
 
-```bash
-agy plugin install https://github.com/eindiran/cuttape
-```
+- Claude Code: `claude mcp add --scope user cuttape -- cuttape mcp`
+- Antigravity: `agy plugin install https://github.com/eindiran/cuttape`
 
-The plugin needs `cuttape` on the `PATH` that Antigravity sees.
+Both need `cuttape` on their `PATH`.
 
 ## Ordering
 
