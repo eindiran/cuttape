@@ -31,6 +31,7 @@ from fakes import (
     dk_product,
 )
 from test_automationdirect import FILLER
+from test_digikey_account import sales_order
 from test_mouser import found, product
 
 MOUSER = "/search/partnumber"
@@ -420,6 +421,18 @@ def test_a_key_that_others_can_read_is_no_missing_key(
     assert "run chmod 600 on it" in out
 
 
+def test_order_list(web: FakeWeb, run: Run) -> None:
+    web.on(
+        "/orderstatus/v4/orders",
+        answer({"Orders": [{"SalesOrders": [sales_order(7, "2027-01-02")]}]}),
+    )
+    code, out = run("order", "list", "--from", "digikey", "--days", "9")
+    assert code == 0
+    assert "order 7 of 2027-01-02: Order shipped, total 12.50 USD\n  10 x 497-1-1-ND" in out
+    # Nobody asked for the address.
+    assert "Main St" not in out
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -427,7 +440,8 @@ def test_a_key_that_others_can_read_is_no_missing_key(
         ["search", " "],
         ["search", "x", "--limit", "51"],
         ["part", "x", "--from", "amazon"],
-        ["files", "x", "--from", "automationdirect"],
+        ["order", "status", "1"],
+        ["order", "status", "1", "--from", "automationdirect"],
     ],
 )
 def test_bad_command_line(argv: list[str]) -> None:

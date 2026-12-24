@@ -1,7 +1,10 @@
 """
-DigiKey's Product Information API V4.
+DigiKey's APIs for product information V4 and order status V4.
 
-https://developer.digikey.com/products/product-information-v4/productsearch
+https://developer.digikey.com/products
+
+Both take the same client ID, and the app it belongs to has to be subscribed to each. The other
+APIs want a person to log in, and are not used.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from cuttape.config import Config
-    from cuttape.transport import Response, Transport
+    from cuttape.transport import Classify, Response, Transport
 
 NAME = "digikey"
 
@@ -60,8 +63,16 @@ class Api(Endpoint):
     )
     MEDIA = ("GET", "https://api.digikey.com/products/v4/search/{number}/media", Effect.READ)
 
+    ORDER = ("GET", "https://api.digikey.com/orderstatus/v4/salesorder/{number}", Effect.READ)
+    ORDERS = ("GET", "https://api.digikey.com/orderstatus/v4/orders", Effect.READ)
 
-# https://developer.digikey.com/documentation, "Rate Limits".
+
+# What an app has to be subscribed to for a request, besides product information.
+_SUBSCRIPTIONS = {
+    Api.ORDER: "Order Status",
+    Api.ORDERS: "Order Status",
+}
+# https://developer.digikey.com/documentation, "Rate Limits". cuttape counts all APIs together.
 LIMITS = Limits(per_minute=120, per_day=1000)
 _MAX_KEYWORD_CHARS = 250
 # The most products one search returns.
@@ -71,6 +82,9 @@ _MAX_PRODUCTS = 50
 _KEYWORD_AGE_H = 24
 # A token is renewed this long before it expires (seconds). They last about 10 minutes.
 _RENEW_EARLY_S = 60.0
+# The most orders one request returns.
+_MAX_ORDERS = 25
+_DAY_S = 86400
 _MAX_LABEL_CHARS = 80
 _ASSOCIATIONS = {
     "MatingProducts": "mating part",
@@ -121,6 +135,29 @@ def classify(response: Response, retry_after_s: float | None) -> SupplierError |
     }
     code = codes.get(status)
     return SupplierError(code, message, retry_after_s) if code else None
+
+
+def _classify_subscribed(name: str) -> Classify:
+    """
+    `classify` for an API that the app can lack.
+    """
+
+    def check(response: Response, retry_after_s: float | None) -> SupplierError | None:
+        failure = classify(response, retry_after_s)
+        if (
+            failure
+            and failure.code is Code.AUTH
+            and re.search(r"not subscribed|invalid client-?id", failure.message, re.I)
+        ):
+            # A new token would not help.
+            return SupplierError(
+                Code.FORBIDDEN,
+                f"your DigiKey app is not subscribed to the {name} API. Add it to the app under "
+                "Organizations on developer.digikey.com",
+            )
+        return failure
+
+    return check
 
 
 def _classify_token(response: Response, retry_after_s: float | None) -> SupplierError | None:
@@ -292,6 +329,40 @@ class DigiKey:
             parts=shown,
         )
 
+    def order(self, order_id: str) -> model.OrderState:
+        """
+        An order by its sales order number, which is the one DigiKey shows to customers.
+        """
+        if not order_id.isdecimal():
+            raise SupplierError(Code.INVALID_QUERY, "a DigiKey sales order number has only digits")
+        return _order(self._call(Api.ORDER, number=order_id))
+
+    def orders(self, days: int) -> model.Orders:
+        """
+        The sales orders of the last `days` days. DigiKey can split one order into several.
+        """
+        answer = self._call(
+            Api.ORDERS,
+            query={
+                "StartDate": model.timestamp(self._now() - days * _DAY_S)[:10],
+                # A day ahead, since the date here can be behind DigiKey's.
+                "EndDate": model.timestamp(self._now() + _DAY_S)[:10],
+                "PageSize": str(_MAX_ORDERS),
+            },
+        )
+        if not isinstance(answer.get("Orders"), list):
+            raise SupplierError(Code.BAD_RESPONSE, "DigiKey's answer has no order list")
+        placed = model.mappings(answer["Orders"])
+        found = [_order(s) for order in placed for s in model.mappings(order.get("SalesOrders"))]
+        total = model.count(answer.get("TotalOrders"))
+        more = total is not None and total > len(placed)
+        return model.Orders(
+            notes=[f"Only {len(placed)} of {total} orders are shown. Ask for fewer days."]
+            if more
+            else [],
+            orders=sorted(found, key=lambda o: o.placed_on or "", reverse=True),
+        )
+
     def _numbered(
         self, number: str
     ) -> tuple[list[dict[str, Any]], dict[str, Any], int | None, list[str]]:
@@ -319,6 +390,8 @@ class DigiKey:
         """
         The JSON object of an answer. `request` has arguments of `Transport.call`.
         """
+        name = _SUBSCRIPTIONS.get(endpoint)
+        check = _classify_subscribed(name) if name else classify
 
         def call(token: str) -> dict[str, Any]:
             headers = self._headers(token)
@@ -326,7 +399,7 @@ class DigiKey:
                 headers["Content-Type"] = "application/json"
             secrets = (*self._secrets(), token)
             return self._transport.call(
-                endpoint, classify, secrets=secrets, headers=headers, **request
+                endpoint, check, secrets=secrets, headers=headers, **request
             )
 
         return self._tokens.use(self._config.credential("digikey_client_id"), call)
@@ -538,6 +611,45 @@ def _written_price(value: Any) -> float | None:
         return model.price(float(value))
     except (TypeError, ValueError):
         return None
+
+
+def _order(sales_order: dict[str, Any]) -> model.OrderState:
+    status = model.mapping(sales_order.get("Status"))
+    number = model.count(sales_order.get("SalesOrderId"))
+    if number is None:
+        raise SupplierError(Code.BAD_RESPONSE, "DigiKey's answer has no sales order number")
+    return model.OrderState(
+        order_id=str(number),
+        status=model.text(status.get("ShortDescription"))
+        or model.text(status.get("SalesOrderStatus")),
+        currency=model.text(sales_order.get("Currency")),
+        total=model.money(sales_order.get("TotalPrice")),
+        lines=[_order_line(line) for line in model.mappings(sales_order.get("LineItems"))],
+        placed_on=(model.text(sales_order.get("DateEntered")) or "")[:10] or None,
+    )
+
+
+def _order_line(line: dict[str, Any]) -> model.CartLine:
+    notes = []
+    for key, said in (("QuantityShipped", "shipped"), ("QuantityBackOrder", "on backorder")):
+        if count := model.positive(line.get(key)):
+            notes.append(f"{count} {said}.")
+    for shipment in model.mappings(line.get("ItemShipments")):
+        tracking = model.text(shipment.get("TrackingNumber"))
+        expected = (model.text(shipment.get("ExpectedDeliveryDate")) or "")[:10]
+        if tracking or expected:
+            notes.append(
+                f"Tracking number {tracking or 'unknown'}, expected {expected or 'unknown'}."
+            )
+    return model.CartLine(
+        supplier_part_number=model.text(line.get("DigiKeyProductNumber")),
+        description=model.text(line.get("Description")),
+        quantity=model.count(line.get("QuantityOrdered")),
+        unit_price=model.price(line.get("UnitPrice")),
+        total=model.money(line.get("TotalPrice")),
+        problem=None,
+        notes=notes,
+    )
 
 
 def _media(answer: dict[str, Any]) -> tuple[list[model.RemoteFile], list[str]]:

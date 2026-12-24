@@ -1,5 +1,5 @@
 """
-The `cuttape` command: part lookup and files at several suppliers.
+The `cuttape` command: part lookup, files and orders at several suppliers.
 
 Each command makes one JSON document. `render` turns it into text without `--json`.
 """
@@ -7,6 +7,7 @@ Each command makes one JSON document. `render` turns it into text without `--jso
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import io
 import json
 import os
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     type Render = Callable[[dict[str, Any]], Iterator[str]]
 
 _USAGE_EXIT = 2
+_MAX_DAYS = 3650
 _ALL = "all"
 _OK = "ok"
 _EXIT = {
@@ -59,6 +61,13 @@ def _limit(value: str) -> int:
     number = int(value)
     if not 1 <= number <= lookup.MAX_LIMIT:
         raise argparse.ArgumentTypeError(f"must be from 1 to {lookup.MAX_LIMIT}")
+    return number
+
+
+def _days(value: str) -> int:
+    number = int(value)
+    if not 1 <= number <= _MAX_DAYS:
+        raise argparse.ArgumentTypeError(f"must be from 1 to {_MAX_DAYS}")
     return number
 
 
@@ -157,6 +166,18 @@ def _download(args: argparse.Namespace, config: Config, connect: Connect) -> dic
     }
 
 
+def _order_status(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect), "order status")
+    found = client.order(args.order_id)
+    return {"status": _OK, "supplier": client.name, "order": dataclasses.asdict(found)}
+
+
+def _order_list(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect), "order list")
+    found = dataclasses.asdict(client.orders(args.days))
+    return {"status": _OK, "supplier": client.name, **found}
+
+
 def _overview(_args: argparse.Namespace, config: Config, _connect: Connect) -> dict[str, Any]:
     return {"status": _OK, "suppliers": suppliers.overview(config)}
 
@@ -174,8 +195,8 @@ def _one(args: argparse.Namespace, config: Config, connect: Connect) -> Any:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cuttape",
-        description="Look up electronic and mechanical parts at several suppliers, and "
-        "download their files.",
+        description="Look up electronic and mechanical parts at several suppliers, download "
+        "their files, and list orders.",
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -307,6 +328,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     download.add_argument("--replace", action="store_true", help="overwrite existing files")
 
+    _add_orders(commands, add, single)
     add(
         commands,
         "suppliers",
@@ -316,6 +338,31 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser("mcp", help="serve lookups and downloads to agents as MCP tools over stdio")
     return parser
+
+
+def _add_orders(commands: Any, add: Callable[..., Any], single: Callable[..., Any]) -> None:
+    order = commands.add_parser("order", help="list and follow orders")
+    under = order.add_subparsers(dest="action", required=True, metavar="ACTION")
+    status = add(
+        under,
+        "status",
+        "show an order that was placed",
+        _order_status,
+        render.order,
+        single("order status", required=True),
+    )
+    status.add_argument("order_id", type=_text, metavar="ORDER")
+    listed = add(
+        under,
+        "list",
+        "list the account's orders, also those made on the website",
+        _order_list,
+        render.orders,
+        single("order list", required=True),
+    )
+    listed.add_argument(
+        "--days", type=_days, default=30, help="how far back, up to 3650 (default: 30)"
+    )
 
 
 def run(argv: Sequence[str], connect: Connect = suppliers.connect) -> int:

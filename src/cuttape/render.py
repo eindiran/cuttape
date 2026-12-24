@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape.suppliers import SUPPLIERS
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator, Mapping, Sequence
 
 
 def shown(value: object) -> str:
@@ -128,6 +128,49 @@ def _option(option: Mapping[str, Any], currency: str | None) -> Iterator[str]:
         f"stock {shown(option['stock'])}, lifecycle {shown(option['lifecycle'])}{third_party}"
     )
     yield from (f"    note: {note}" for note in option["notes"])
+
+
+def lines(items: Sequence[Mapping[str, Any]], currency: str | None) -> Iterator[str]:
+    """
+    The lines of an order.
+    """
+    for item in items:
+        yield (
+            f"  {shown(item['quantity'])} x {shown(item['supplier_part_number'])}"
+            f" at {shown(item['unit_price'])} = {_amount(item['total'], currency)}"
+            f"  {item['description'] or ''}".rstrip()
+        )
+        if item["problem"]:
+            yield f"    problem: {item['problem']}"
+        yield from (f"    note: {note}" for note in item["notes"])
+
+
+def order(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    An order that was placed.
+    """
+    yield from _placed(document["order"])
+
+
+def orders(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    The orders of an account.
+    """
+    yield from (f"note: {note}" for note in document["notes"])
+    for placed in document["orders"]:
+        yield from _placed(placed)
+    if not document["orders"]:
+        yield "no orders in that time"
+
+
+def _placed(placed: Mapping[str, Any]) -> Iterator[str]:
+    day = f" of {placed['placed_on']}" if placed["placed_on"] else ""
+    yield (
+        f"order {placed['order_id']}{day}: {shown(placed['status'])}, "
+        f"total {_amount(placed['total'], placed['currency'])}"
+    )
+    yield from lines(placed["lines"], placed["currency"])
+    yield from (f"  note: {note}" for note in placed["notes"])
 
 
 def related(document: Mapping[str, Any]) -> Iterator[str]:

@@ -165,6 +165,49 @@ class Related:
     parts: list[RelatedPart]
 
 
+@dataclass(frozen=True)
+class CartLine:
+    """
+    One line of an order as the supplier has it.
+    """
+
+    supplier_part_number: str | None
+    description: str | None
+    quantity: int | None
+    unit_price: float | None
+    total: float | None
+    # Why the supplier did not take the line, or None.
+    problem: str | None
+    # What else the supplier says about the line.
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class OrderState:
+    """
+    An order that was placed.
+    """
+
+    order_id: str
+    status: str | None
+    currency: str | None
+    total: float | None
+    lines: list[CartLine]
+    notes: list[str] = field(default_factory=list)
+    # The date it was placed, as YYYY-MM-DD.
+    placed_on: str | None = None
+
+
+@dataclass(frozen=True)
+class Orders:
+    """
+    The orders of a time span, the newest first.
+    """
+
+    notes: list[str]
+    orders: list[OrderState]
+
+
 def makers(parts: Iterable[Part]) -> list[str]:
     """
     The distinct manufacturers of parts, without those that are not stated.

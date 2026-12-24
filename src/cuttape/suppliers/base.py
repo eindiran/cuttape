@@ -83,6 +83,32 @@ class HasRelated(Protocol):
         ...
 
 
+@runtime_checkable
+class ShowsOrders(Protocol):
+    """
+    Can say how an order is doing.
+    """
+
+    def order(self, order_id: str) -> model.OrderState:
+        """
+        An order that was placed, here or on the website.
+        """
+        ...
+
+
+@runtime_checkable
+class ListsOrders(Protocol):
+    """
+    Can list the account's orders.
+    """
+
+    def orders(self, days: int) -> model.Orders:
+        """
+        The orders of the last `days` days.
+        """
+        ...
+
+
 class TokenCache:
     """
     An access token that is kept in a private file for later runs.
