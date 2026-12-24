@@ -2,16 +2,16 @@
 
 Looks up electronic and mechanical parts at several suppliers: stock, price breaks, order
 quantities, lifecycle, product page and datasheet. It also saves datasheets, CAD files and
-images, and lists orders, but it cannot order. It is a command line tool and an
+images, and fills carts, but it cannot order. It is a command line tool and an
 [MCP](https://modelcontextprotocol.io) server that gives agents the lookups and downloads.
 
 You bring your own API keys (BYOK). AutomationDirect lookups work without one.
 
-| Supplier | Search | Part | Files | Order status |
-| --- | --- | --- | --- | --- |
-| [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents | yes |
-| [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo | |
-| [AutomationDirect](https://www.automationdirect.com/api) | | yes | | |
+| Supplier | Search | Part | Files | Cart | Order | Tried live |
+| --- | --- | --- | --- | --- | --- | --- |
+| [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents | as a list | on its website | all but lists and barcodes |
+| [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo | | on its website | yes |
+| [AutomationDirect](https://www.automationdirect.com/api) | | yes | | | | yes |
 
 ## Install
 
@@ -32,7 +32,7 @@ is no cuttape server: a key is sent from your machine to the supplier that issue
 
 | Files | Where they come from |
 | --- | --- |
-| `digikey_client_id`, `digikey_client_secret` | A production app with [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations on developer.digikey.com. Add Order Status to it for the order commands |
+| `digikey_client_id`, `digikey_client_secret` | A production app with [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations on developer.digikey.com. Add Order Status, MyLists and Barcode to it if you want them, with the callback `https://localhost`. MyLists and Barcode also need `cuttape login` |
 | `mouser_api_key` | A [Search API](https://www.mouser.com/en/api-search/) key |
 
 [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py) lists the
@@ -49,7 +49,9 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 | `cuttape part NUMBER` | Looks up one manufacturer or supplier number. `--manufacturer NAME` |
 | `cuttape related NUMBER` | Lists DigiKey's substitutes, or mating parts and the like with `--kind accessories` |
 | `cuttape files NUMBER`, `download NUMBER` | Lists or saves files. `--kind cad`, `--match step` |
+| `cuttape cart new NUMBER=QUANTITY ...`, `cart show CART` | Makes or shows a cart, at DigiKey a list in MyLists. Orders nothing |
 | `cuttape order status ORDER`, `order list` | Shows orders, also those made on the website |
+| `cuttape barcode CODE` | Says what a DigiKey bag holds |
 | `cuttape plan NUMBER=QUANTITY ...` | Compares ways to buy a list of parts, by number of shipments and cost. Not with AutomationDirect |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 

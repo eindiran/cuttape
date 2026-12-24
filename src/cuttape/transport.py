@@ -59,7 +59,7 @@ class Effect(StrEnum):
     """
 
     READ = "read"
-    # Costs nothing and can be undone, such as filling a cart.
+    # A cart or a list. Costs nothing and can be undone.
     ACCOUNT = "account"
 
 

@@ -1,5 +1,5 @@
 """
-The `cuttape` command: part lookup, files and orders at several suppliers.
+The `cuttape` command: part lookup, files, carts and orders at several suppliers.
 
 Each command makes one JSON document. `render` turns it into text without `--json`.
 """
@@ -11,12 +11,14 @@ import dataclasses
 import io
 import json
 import os
+import secrets
 import sys
+import webbrowser
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cuttape import files, lookup, plan, render, suppliers
+from cuttape import files, lookup, orders, plan, render, suppliers
 from cuttape.config import load_config
 from cuttape.errors import Code, ConfigError, SupplierError
 from cuttape.lookup import Status
@@ -166,6 +168,26 @@ def _download(args: argparse.Namespace, config: Config, connect: Connect) -> dic
     }
 
 
+def _cart_new(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = _one(args, config, connect, Effect.ACCOUNT)
+    return _cart(client, orders.create_cart(client, args.lines))
+
+
+def _cart_show(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect), "cart")
+    return _cart(client, client.cart(args.cart_id))
+
+
+def _cart(client: Any, cart: Any) -> dict[str, Any]:
+    refused = any(line.problem for line in cart.lines)
+    return {
+        "status": str(Status.PARTIAL) if refused else _OK,
+        "supplier": client.name,
+        "cart": dataclasses.asdict(cart),
+        "next": "Check the cart out on the supplier's website.",
+    }
+
+
 def _order_status(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
     client = suppliers.need(_one(args, config, connect), "order status")
     found = client.order(args.order_id)
@@ -178,25 +200,64 @@ def _order_list(args: argparse.Namespace, config: Config, connect: Connect) -> d
     return {"status": _OK, "supplier": client.name, **found}
 
 
+def _barcode(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect), "barcodes")
+    code = sys.stdin.readline() if args.code == "-" else args.code
+    if not code.strip():
+        raise SupplierError(Code.INVALID_QUERY, "no barcode was given")
+    read = dataclasses.asdict(client.scan(code))
+    return {"status": _OK, "supplier": client.name, "label": read}
+
+
+def _login(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    """
+    Talks to the person on stderr, so that stdout has only the result.
+    """
+    client = suppliers.need(_one(args, config, connect), "login")
+    if args.forget:
+        client.log_out()
+        return {"status": _OK, "supplier": client.name, "logged_in": False}
+    state = secrets.token_urlsafe(16)
+    address = client.login_url(state)
+    # Terminals do not all make a link of an address that wraps.
+    opened = sys.stderr.isatty() and webbrowser.open(address)
+    where = "in the browser window that opened" if opened else "at the address below"
+    print(
+        f"1. Log in to {client.label} {where}, and allow the access.\n\n{address}\n\n"
+        "2. The browser then says that it cannot connect to localhost. That means it worked:\n"
+        "   copy the whole address of that page, paste it here within a minute, and press Return:",
+        file=sys.stderr,
+        flush=True,
+    )
+    client.log_in(sys.stdin.readline(), state)
+    return {"status": _OK, "supplier": client.name, "logged_in": True}
+
+
 def _overview(_args: argparse.Namespace, config: Config, _connect: Connect) -> dict[str, Any]:
     return {"status": _OK, "suppliers": suppliers.overview(config)}
 
 
-def _one(args: argparse.Namespace, config: Config, connect: Connect) -> Any:
+def _one(
+    args: argparse.Namespace, config: Config, connect: Connect, effect: Effect | None = None
+) -> Any:
     """
-    The client of the one supplier a command is for.
+    The client of the one supplier a command is for, which may read and have `effect`.
     """
     name = (
         suppliers.allowed(config, [args.supplier]) if args.supplier else suppliers.default(config)
     )[0]
-    return connect(config, name, (Effect.READ,))
+    return connect(config, name, (Effect.READ, *([effect] if effect else [])))
+
+
+def _logged_in(document: dict[str, Any]) -> Iterator[str]:
+    yield "logged in" if document["logged_in"] else "the login on this machine is forgotten"
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cuttape",
         description="Look up electronic and mechanical parts at several suppliers, download "
-        "their files, and list orders.",
+        "their files, and fill carts.",
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -328,6 +389,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     download.add_argument("--replace", action="store_true", help="overwrite existing files")
 
+    _add_login(commands, add, single)
     _add_orders(commands, add, single)
     add(
         commands,
@@ -340,7 +402,38 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _add_login(commands: Any, add: Callable[..., Any], single: Callable[..., Any]) -> None:
+    scans = single("barcodes", required=False, help_text="default: digikey")
+    scans.set_defaults(supplier="digikey")
+    about = "say what the barcode on a DigiKey bag stands for. Needs `cuttape login`"
+    barcode = add(commands, "barcode", about, _barcode, render.label, scans)
+    barcode.add_argument(
+        "code",
+        type=_text,
+        metavar="CODE",
+        help='the text of the barcode, or "-" to read it from a scanner on standard input, which '
+        "keeps the control characters of a 2D one",
+    )
+
+    logs_in = single("login", required=False, help_text="default: digikey")
+    logs_in.set_defaults(supplier="digikey")
+    about = "log in to DigiKey in a browser, which its lists and barcodes need"
+    login = add(commands, "login", about, _login, _logged_in, logs_in)
+    login.add_argument("--forget", action="store_true", help="remove the login of this machine")
+
+
 def _add_orders(commands: Any, add: Callable[..., Any], single: Callable[..., Any]) -> None:
+    cart_id = argparse.ArgumentParser(add_help=False)
+    cart_id.add_argument("cart_id", type=_text, metavar="CART", help="the ID `cart new` printed")
+    carts = commands.add_parser("cart", help="fill a cart to check out on the website")
+    under = carts.add_subparsers(dest="action", required=True, metavar="ACTION")
+    has_cart = single("cart", required=True)
+    new = add(under, "new", "make a new cart. Nothing is ordered", _cart_new, render.cart, has_cart)
+    new.add_argument(
+        "lines", nargs="+", metavar="NUMBER=QUANTITY", help="a supplier part number and a quantity"
+    )
+    add(under, "show", "show a cart", _cart_show, render.cart, has_cart, cart_id)
+
     order = commands.add_parser("order", help="list and follow orders")
     under = order.add_subparsers(dest="action", required=True, metavar="ACTION")
     status = add(

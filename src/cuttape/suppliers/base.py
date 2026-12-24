@@ -84,6 +84,25 @@ class HasRelated(Protocol):
 
 
 @runtime_checkable
+class HasCart(Protocol):
+    """
+    Can put parts into a cart, which a person can then check out on the website.
+    """
+
+    def create_cart(self, lines: Sequence[tuple[str, int]]) -> model.Cart:
+        """
+        A new cart with these supplier part numbers and quantities.
+        """
+        ...
+
+    def cart(self, cart_id: str) -> model.Cart:
+        """
+        A cart as it is now.
+        """
+        ...
+
+
+@runtime_checkable
 class ShowsOrders(Protocol):
     """
     Can say how an order is doing.
@@ -105,6 +124,44 @@ class ListsOrders(Protocol):
     def orders(self, days: int) -> model.Orders:
         """
         The orders of the last `days` days.
+        """
+        ...
+
+
+@runtime_checkable
+class ReadsBarcodes(Protocol):
+    """
+    Can say what the barcode on a bag stands for.
+    """
+
+    def scan(self, barcode: str) -> model.Label:
+        """
+        The part and the quantity behind the text of a barcode.
+        """
+        ...
+
+
+@runtime_checkable
+class HasLogin(Protocol):
+    """
+    Needs a person to log in for some features.
+    """
+
+    def login_url(self, state: str) -> str:
+        """
+        The address where a person logs in. `state` comes back in the answer.
+        """
+        ...
+
+    def log_in(self, answer: str, state: str) -> None:
+        """
+        Finish a login with the address that the browser was sent to after it.
+        """
+        ...
+
+    def log_out(self) -> None:
+        """
+        Forget the login on this machine.
         """
         ...
 
@@ -150,10 +207,21 @@ class TokenCache:
             ):
                 return token
             token, expires_at = self._login()
-            write_private_json(
-                self._path, {"token": token, "expires_at": expires_at, "client": client}
-            )
+            self.keep(owner, token, expires_at)
             return token
+
+    def keep(self, owner: str, token: str, expires_at: float) -> None:
+        """
+        Store a token that was got in another way than by `login`.
+        """
+        client = hashlib.sha256(owner.encode()).hexdigest()
+        write_private_json(self._path, {"token": token, "expires_at": expires_at, "client": client})
+
+    def clear(self) -> None:
+        """
+        Forget the token.
+        """
+        self._path.unlink(missing_ok=True)
 
     def use[T](self, owner: str, call: Callable[[str], T]) -> T:
         """

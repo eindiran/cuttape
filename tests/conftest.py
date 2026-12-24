@@ -59,6 +59,7 @@ def config(tmp_path: Path) -> Config:
         directory,
         tmp_path / "state",
         environ={},
+        data_dir=tmp_path / "data",
     )
 
 
