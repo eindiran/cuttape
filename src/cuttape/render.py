@@ -87,6 +87,49 @@ def _part(part: Mapping[str, Any], currency: str | None) -> Iterator[str]:
         yield f"    datasheet {part['datasheet_url']}"
 
 
+def plan(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    The ways to buy a list of parts, and what each supplier offers for each part.
+    """
+    for entry in document["suppliers"]:
+        if entry["error"]:
+            yield f"{SUPPLIERS[entry['supplier']].client.label}: {error(entry['error'])}"
+    currency = document["currency"]
+    for made in document["plans"]:
+        orders = made["orders"]
+        names = " + ".join(SUPPLIERS[o["supplier"]].client.label for o in orders)
+        missing = f", without {', '.join(made['missing'])}" if made["missing"] else ", all parts"
+        yield f"{names}: {_amount(made['total'], currency)}{missing}"
+        for order in orders if len(orders) > 1 else ():
+            yield (
+                f"  {SUPPLIERS[order['supplier']].client.label} "
+                f"{_amount(order['total'], currency)}: {', '.join(order['part_numbers'])}"
+            )
+        if third_party := [number for o in orders for number in o["third_party"]]:
+            yield f"  shipped separately by third-party sellers: {', '.join(third_party)}"
+    if document["plans"]:
+        yield "Shipping, tax and fees are extra, for each supplier."
+    for part in document["parts"]:
+        yield f"{part['quantity']} x {part['part_number']}"
+        yield from (f"  note: {note}" for note in part["notes"])
+        for option in part["options"]:
+            yield from _option(option, currency)
+        for none in part["unavailable"]:
+            yield f"  {SUPPLIERS[none['supplier']].client.label}: {none['reason']}"
+
+
+def _option(option: Mapping[str, Any], currency: str | None) -> Iterator[str]:
+    packaging = f" ({option['packaging']})" if option["packaging"] else ""
+    third_party = ", third-party seller" if option["marketplace"] else ""
+    yield (
+        f"  {SUPPLIERS[option['supplier']].client.label}: {option['order_quantity']} at "
+        f"{option['unit_price']} = {_amount(option['cost'], currency)}, "
+        f"{shown(option['supplier_part_number'])}{packaging}, {shown(option['manufacturer'])}, "
+        f"stock {shown(option['stock'])}, lifecycle {shown(option['lifecycle'])}{third_party}"
+    )
+    yield from (f"    note: {note}" for note in option["notes"])
+
+
 def related(document: Mapping[str, Any]) -> Iterator[str]:
     """
     The substitutes or accessories of a part.

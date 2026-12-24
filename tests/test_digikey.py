@@ -145,6 +145,34 @@ def test_parameters_and_purchase_notes(web: FakeWeb, digikey: DigiKey) -> None:
     assert (plain.notes, plain.parameters) == ([], {})
 
 
+@pytest.mark.parametrize(
+    ("packaging", "sizes", "multiple"),
+    [
+        ("Tape & Reel (TR)", (3000, 3000), 3000),
+        ("Tape & Box (TB)", (2000, None), 2000),
+        ("Tape & Reel (TR)", (1, 3000), None),
+        ("Bulk", (56, 500), None),
+        ("Cut Tape (CT)", (1, 1), None),
+    ],
+)
+def test_reels_are_sold_whole(
+    web: FakeWeb,
+    digikey: DigiKey,
+    packaging: str,
+    sizes: tuple[int, int | None],
+    multiple: int | None,
+) -> None:
+    variation = dk_offer(
+        "1-ND",
+        9000,
+        PackageType={"Name": packaging},
+        MinimumOrderQuantity=sizes[0],
+        StandardPackage=sizes[1],
+    )
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(ProductVariations=[variation])))
+    assert digikey.part("REG1117-33").parts[0].offers[0].order_multiple == multiple
+
+
 def test_missing_values_are_unknown(web: FakeWeb, digikey: DigiKey) -> None:
     bare = {
         "ManufacturerProductNumber": "REG1117-33",

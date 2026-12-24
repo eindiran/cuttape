@@ -60,6 +60,7 @@ def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect
         "find_related",
         "list_files",
         "download_file",
+        "plan_order",
     }
     assert set(allowed) == {(Effect.READ,)}
     assert all(t.input_schema["additionalProperties"] is False for t in tools.values())
@@ -130,6 +131,26 @@ def test_partial_failure(web: FakeWeb, config: Config, connect: Connect) -> None
     assert document["status"] == "partial"
     assert document["results"][0]["error"]["code"] == "unavailable"
     assert document["results"][1]["parts"]
+
+
+def test_plan_order(web: FakeWeb, config: Config, connect: Connect) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    web.on("/api/v1/search/partnumber", found(product()))
+    parts = [{"part_number": "REG1117-33", "quantity": 10}]
+    arguments = {"parts": parts, "suppliers": ["digikey", "mouser"]}
+    document = _call(config, connect, "plan_order", arguments).structured_content
+    assert document["status"] == "found"
+    assert [[o["supplier"] for o in p["orders"]] for p in document["plans"]] == [
+        ["digikey"],
+        ["mouser"],
+    ]
+    for bad in (
+        {"parts": []},
+        {"parts": [{**parts[0], "quantity": 0}]},
+        {"parts": [{**parts[0], "maker": "x"}]},
+        {"parts": parts, "suppliers": [["digikey"]]},
+    ):
+        assert _call(config, connect, "plan_order", bad).is_error
 
 
 def test_find_related(web: FakeWeb, config: Config, connect: Connect) -> None:

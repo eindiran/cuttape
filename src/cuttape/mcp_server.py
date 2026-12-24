@@ -14,9 +14,9 @@ from typing import Annotated, Any, Literal, override
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from cuttape import files, lookup, suppliers
+from cuttape import files, lookup, plan, suppliers
 from cuttape.config import Config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.model import FileKind, RelatedKind
@@ -55,6 +55,24 @@ _OFF = "Turned off by the user. Propose nothing from there, and do not get its d
 _NO_KEYS = "Keys are missing."
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 _SAVE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
+
+
+class PlannedPart(BaseModel):
+    """
+    One part to buy.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    part_number: str = Field(description="The whole manufacturer number.", pattern=r"\S")
+    quantity: int = Field(
+        description="All pieces to buy: those of one board times the boards, and spares.",
+        ge=1,
+        le=plan.MAX_QUANTITY,
+    )
+    manufacturer: str | None = Field(
+        default=None, description="Give it when known: several can use one number.", pattern=r"\S"
+    )
 
 
 class _StrictServer(MCPServer):
@@ -322,10 +340,40 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
             return {"status": "failed", "error": lookup.failure(e)}
         return {**found, "error": None}
 
+    Planned = Annotated[  # noqa: N806 - a type
+        list[Literal[*names]] | None,  # ty: ignore[invalid-type-form]
+        Field(description=f"Who to buy from. Default: {', '.join(names)}.", min_length=1),
+    ]
+
+    def plan_order(
+        parts: Annotated[list[PlannedPart], Field(min_length=1, max_length=plan.MAX_PARTS)],
+        suppliers: Planned = None,
+    ) -> dict[str, Any]:
+        """
+        Compare ways to buy a list of parts: each supplier alone, and more orders where they
+        save money or get more parts. Orders nothing. Uses at least one call per part and
+        supplier, and more than 25 parts can take minutes.
+
+        The first plan leaves out the fewest parts with the fewest shipments. Each part in
+        third_party counts as a shipment of its own, since its seller sends it separately and
+        can charge for that. Totals are without shipping, tax and fees: say so, and let the user
+        weigh a saving against one more shipment. order_quantity can be above the quantity asked
+        for, because of a minimum or because more pieces cost less. When several manufacturers
+        use a number, find out which one is meant and name it, even if only one has stock. Read
+        unavailable and notes before recommending a plan.
+        """
+        chosen = list(dict.fromkeys(suppliers or names))
+        wanted = [
+            plan.Wanted(p.part_number.strip(), p.quantity, (p.manufacturer or "").strip() or None)
+            for p in parts
+        ]
+        return plan.plan([clients[name] for name in chosen], wanted)
+
     for tool, able, annotations in (
         (search_parts, names, _READ),
         (get_part, names, _READ),
         (find_related, with_related, _READ),
+        (plan_order, names, _READ),
         (list_files, with_files, _READ),
         (download_file, with_files, _SAVE),
     ):

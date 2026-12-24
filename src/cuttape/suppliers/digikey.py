@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import time
 import urllib.parse
 from http import HTTPStatus
@@ -451,6 +452,18 @@ def _lifecycle(product: dict[str, Any]) -> str | None:
     return "End of life" if product.get("EndOfLife") is True else None
 
 
+def _reel(variation: dict[str, Any]) -> int | None:
+    """
+    How many pieces a whole reel or tape box has, which is only sold whole. None for other
+    packagings: a bulk part can have a standard package of 500 and be sold by the piece.
+    """
+    packaging = model.text(model.mapping(variation.get("PackageType")).get("Name")) or ""
+    least = model.count(variation.get("MinimumOrderQuantity")) or 0
+    if least <= 1 or not re.match(r"tape (&|and) (reel|box)", packaging, re.I):
+        return None
+    return model.positive(variation.get("StandardPackage")) or least
+
+
 def _offer(variation: dict[str, Any]) -> model.Offer:
     marketplace = variation.get("MarketPlace")
     return model.Offer(
@@ -458,8 +471,7 @@ def _offer(variation: dict[str, Any]) -> model.Offer:
         packaging=model.text(model.mapping(variation.get("PackageType")).get("Name")),
         stock=model.count(variation.get("QuantityAvailableforPackageType")),
         min_order_quantity=model.positive(variation.get("MinimumOrderQuantity")),
-        # The API has no such field.
-        order_multiple=None,
+        order_multiple=_reel(variation),
         marketplace=marketplace if isinstance(marketplace, bool) else None,
         price_breaks=[
             model.PriceBreak(quantity, model.price(entry.get("UnitPrice")))

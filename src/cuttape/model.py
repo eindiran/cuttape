@@ -15,7 +15,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
 
 class PriceBreak(NamedTuple):
@@ -197,6 +197,19 @@ def different_makers(names: Iterable[str]) -> list[str]:
         if not any(same_maker(name, k) for k in kept):
             kept.append(name)
     return kept
+
+
+def shared_name(names: Sequence[str]) -> str:
+    """
+    The words that all names begin with, such as "JST" of "JST Commercial" and "JST Sales
+    America Inc.". Empty when they begin differently.
+    """
+    count = 0
+    for words in zip(*map(_words, names), strict=False):
+        if len(set(words)) > 1:
+            break
+        count += 1
+    return " ".join(re.findall(r"\w+", names[0])[:count]) if names else ""
 
 
 def _words(name: str) -> list[str]:
