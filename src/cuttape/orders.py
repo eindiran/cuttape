@@ -5,7 +5,7 @@ Nothing here can spend money by accident. To place an order
 
 1. the user has to set `allow` under `[orders]` in the config,
 2. the order has to be within `max_total`,
-3. the command needs the code that `preview` gave. It is made from everything the preview
+3. it needs the code that `preview` gave. It is made from everything the preview
    shows, so an order whose price, lines or address have changed since is refused, and
 4. a cart is ordered once. The mark for it is written before the order is sent and is only
    removed when it is certain that nothing was ordered.
@@ -31,6 +31,9 @@ if TYPE_CHECKING:
     from cuttape.model import Cart, OrderPreview, OrderState
 
 
+MAX_QUANTITY = 999_999_999
+# How far back orders can be listed.
+MAX_DAYS = 3650
 # Failures after which it is certain that nothing was ordered.
 _REFUSED = {
     Code.AUTH,
@@ -49,24 +52,29 @@ def parse_lines(lines: Sequence[str]) -> list[tuple[str, int]]:
 
     Raises `SupplierError` for a line that is not one, or a number that comes twice.
     """
-    parsed: dict[str, int] = {}
+    parsed = []
     for line in lines:
         match = re.fullmatch(r"\s*(\S.*?)\s*=\s*([1-9]\d{0,8})\s*", line, re.ASCII)
         if not match:
             raise SupplierError(Code.INVALID_QUERY, f'"{line}" is not of the form NUMBER=QUANTITY')
-        if match[1] in parsed:
-            raise SupplierError(Code.INVALID_QUERY, f"{match[1]} is there twice")
-        parsed[match[1]] = int(match[2])
-    if not parsed:
+        parsed.append((match[1], int(match[2])))
+    return _distinct(parsed)
+
+
+def create_cart(client: Any, lines: Sequence[tuple[str, int]]) -> Cart:
+    """
+    A new cart at the supplier with these part numbers and quantities.
+    """
+    return suppliers.need(client, "cart").create_cart(_distinct(lines))
+
+
+def _distinct(lines: Sequence[tuple[str, int]]) -> list[tuple[str, int]]:
+    numbers = [number for number, _ in lines]
+    if not numbers:
         raise SupplierError(Code.INVALID_QUERY, "no lines")
-    return list(parsed.items())
-
-
-def create_cart(client: Any, lines: Sequence[str]) -> Cart:
-    """
-    A new cart at the supplier.
-    """
-    return suppliers.need(client, "cart").create_cart(parse_lines(lines))
+    if twice := next((n for n in numbers if numbers.count(n) > 1), None):
+        raise SupplierError(Code.INVALID_QUERY, f"{twice} is there twice")
+    return list(lines)
 
 
 def preview(client: Any, cart_id: str, shipping: str, payment: str) -> tuple[OrderPreview, str]:

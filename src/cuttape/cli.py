@@ -37,7 +37,6 @@ if TYPE_CHECKING:
     type Render = Callable[[dict[str, Any]], Iterator[str]]
 
 _USAGE_EXIT = 2
-_MAX_DAYS = 3650
 _ALL = "all"
 _OK = "ok"
 _EXIT = {
@@ -69,8 +68,8 @@ def _limit(value: str) -> int:
 
 def _days(value: str) -> int:
     number = int(value)
-    if not 1 <= number <= _MAX_DAYS:
-        raise argparse.ArgumentTypeError(f"must be from 1 to {_MAX_DAYS}")
+    if not 1 <= number <= orders.MAX_DAYS:
+        raise argparse.ArgumentTypeError(f"must be from 1 to {orders.MAX_DAYS}")
     return number
 
 
@@ -180,7 +179,7 @@ def _subscribe(args: argparse.Namespace, config: Config, connect: Connect) -> di
 
 def _cart_new(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
     client = _one(args, config, connect, Effect.ACCOUNT)
-    return _cart(client, orders.create_cart(client, args.lines))
+    return _cart(client, orders.create_cart(client, orders.parse_lines(args.lines)))
 
 
 def _cart_show(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
@@ -461,7 +460,7 @@ def _parser() -> argparse.ArgumentParser:
         _overview,
         render.suppliers,
     )
-    commands.add_parser("mcp", help="serve lookups and downloads to agents as MCP tools over stdio")
+    commands.add_parser("mcp", help="serve all this to agents as MCP tools over stdio")
     return parser
 
 

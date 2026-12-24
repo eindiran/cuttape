@@ -1,9 +1,11 @@
 """
-MCP server for AI agents (`cuttape mcp`): lookups at all suppliers and downloads.
+MCP server for AI agents (`cuttape mcp`): what the commands do, apart from the login, which needs
+a person at a browser.
 
-It can neither fill carts nor order: its clients are made for reading only. The annotations
-of the tools are evaluated when `build` runs, since the suppliers on offer depend on the
-config, so this module does without `from __future__ import annotations`.
+The tools here only look up and download, with clients made for reading. Those that change an
+account or order are in `mcp_account`. The annotations of the tools are evaluated when `build`
+runs, since the suppliers on offer depend on the config, so this module does without
+`from __future__ import annotations`.
 """
 
 from collections.abc import Mapping, Sequence
@@ -16,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from cuttape import files, lookup, plan, suppliers
+from cuttape import files, lookup, mcp_account, plan, suppliers
 from cuttape.config import Config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.model import FileKind, RelatedKind
@@ -26,8 +28,9 @@ from cuttape.transport import Effect
 # Some clients cut this at 2048 characters, with the suppliers filled in. What is about one tool
 # is in the description of that tool.
 _INSTRUCTIONS = """\
-Looks up electronic and mechanical parts at several suppliers and downloads their files. It
-cannot order anything.
+Looks up electronic and mechanical parts at several suppliers, downloads their files, fills carts
+and orders them. place_order spends the user's money: call it only after they said yes to what
+preview_order showed.
 
 {suppliers}
 
@@ -391,4 +394,5 @@ def build(  # noqa: PLR0915 - one tool after the other
     ):
         if able:
             server.add_tool(tool, annotations=annotations)
+    mcp_account.add_tools(server, config, connect, names)
     return server

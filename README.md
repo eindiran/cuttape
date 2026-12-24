@@ -3,7 +3,7 @@
 Looks up electronic and mechanical parts at several suppliers: stock, price breaks, order
 quantities, lifecycle, product page and datasheet. It also saves datasheets, CAD files and
 images, fills carts, and orders them after an explicit approval. It is a command line tool and
-an [MCP](https://modelcontextprotocol.io) server that gives agents the lookups and downloads.
+an [MCP](https://modelcontextprotocol.io) server that gives agents the same features.
 Gives agents an edge towards building BOMs programmatically.
 
 BYOK - Bring your own API keys.

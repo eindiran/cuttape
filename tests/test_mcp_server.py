@@ -46,7 +46,7 @@ def _tools(config: Config, connect: Connect) -> dict[str, Any]:
     return {tool.name: tool for tool in asyncio.run(main()).tools}
 
 
-def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect) -> None:
+def test_only_some_tools_change_anything(config: Config, connect: Connect) -> None:
     allowed: list[Any] = []
 
     def spy(config: Config, name: str, allow: Any = ()) -> Any:
@@ -61,10 +61,20 @@ def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect
         "list_files",
         "download_file",
         "plan_order",
+        "create_cart",
+        "show_cart",
+        "order_choices",
+        "preview_order",
+        "place_order",
+        "order_status",
+        "list_orders",
+        "read_barcode",
     }
     assert set(allowed) == {(Effect.READ,)}
     assert all(t.input_schema["additionalProperties"] is False for t in tools.values())
-    assert [n for n, t in tools.items() if not t.annotations.read_only_hint] == ["download_file"]
+    changing = {n for n, t in tools.items() if not t.annotations.read_only_hint}
+    assert changing == {"download_file", "create_cart", "place_order"}
+    assert [n for n, t in tools.items() if t.annotations.destructive_hint] == ["place_order"]
 
 
 def test_mcmaster_is_offered_once_it_is_set_up(config: Config, connect: Connect) -> None:
