@@ -168,7 +168,14 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
         return [name for name in names if name not in (chosen or default)]
 
     def search_parts(
-        keywords: Annotated[str, Field(description="What to search for.", pattern=r"\S")],
+        keywords: Annotated[
+            str,
+            Field(
+                description="What to search for. Write sizes and values the way suppliers do: "
+                f"{lookup.WORDING}.",
+                pattern=r"\S",
+            ),
+        ],
         suppliers: Several = None,
         limit: Annotated[
             int, Field(description="Most parts per supplier.", ge=1, le=lookup.MAX_LIMIT)
@@ -189,10 +196,18 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
     def get_part(
         part_number: Number,
         suppliers: Several = None,
+        manufacturer: Annotated[
+            str | None,
+            Field(
+                description="Leave out other manufacturers' parts with this number.",
+                pattern=r"\S",
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """
         Look up one exact part number. Several parts come back when several manufacturers
-        use it. A description does not hold every rating and dimension: the datasheet does.
+        use it: give the manufacturer when known. A description does not hold every rating and
+        dimension: the datasheet does.
 
         An order is filled from one offer. A part's stock is that of its largest single offer,
         which can be a third party's or have a high minimum. To price a quantity, take an offer
@@ -210,6 +225,7 @@ def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
             asked(suppliers),
             part_number.strip(),
             not_asked(suppliers),
+            (manufacturer or "").strip() or None,
         )
 
     for tool in (search_parts, get_part):

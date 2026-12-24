@@ -18,6 +18,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+# Fewer characters begin too many numbers.
+_MIN_START_CHARS = 4
+_MAX_LONGER = 5
+
+
 @runtime_checkable
 class Searches(Protocol):
     """
@@ -112,7 +117,7 @@ def numbered[T](
     """
     The products numbered `number`, with notes for the user. Without one, those that have it
     as an alternate number, and without those the ones whose own number differs only in
-    punctuation.
+    punctuation. When there are none, a note names the numbers that begin with it.
 
     Alternate numbers are compared literally: they are many, and one of an unrelated part
     can equal `number` once the punctuation is gone.
@@ -126,12 +131,28 @@ def numbered[T](
         return [], []
     close = [(p, n) for p in products for n in own(p) if model.loose_key(n) == loose]
     if not close:
-        return [], []
+        return [], _longer(number, (n for p in products for n in own(p)))
     found = [p for p in products if any(p is q for q, _ in close)]
     names = ", ".join(dict.fromkeys(f'"{n}"' for _, n in close))
     return found, [
         f'No part is numbered "{number}". Found {names}, which differs in punctuation: '
         "check that it is the part you mean."
+    ]
+
+
+def _longer(number: str, others: Iterable[str]) -> list[str]:
+    """
+    A note with the numbers that begin with `number`, such as "B4B-PH-K-S(LF)(SN)" for
+    "B4B-PH-K-S".
+    """
+    start = model.loose_key(number)
+    longer = list(dict.fromkeys(n for n in others if model.loose_key(n).startswith(start)))
+    if len(start) < _MIN_START_CHARS or not longer:
+        return []
+    more = f" and {len(longer) - _MAX_LONGER} more" if len(longer) > _MAX_LONGER else ""
+    return [
+        f'No part is numbered "{number}", but these begin with it: '
+        f"{', '.join(longer[:_MAX_LONGER])}{more}. Look one up if it can be the part you mean."
     ]
 
 

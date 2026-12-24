@@ -113,6 +113,9 @@ def test_get_part(web: FakeWeb, config: Config, connect: Connect) -> None:
     (entry,) = document["results"]
     assert (document["status"], entry["supplier"], entry["currency"]) == ("found", "digikey", "USD")
     assert entry["parts"][0]["offers"][1]["price_breaks"] == [[1, 0.55], [10, 0.482]]
+    other = {"part_number": "REG1117-33", "manufacturer": "Other Co"}
+    document = _call(config, connect, "get_part", other).structured_content
+    assert document["status"] == "no_match"
 
 
 def test_partial_failure(web: FakeWeb, config: Config, connect: Connect) -> None:

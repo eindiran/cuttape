@@ -170,6 +170,18 @@ def test_typographic_characters_are_written_plainly(web: FakeWeb, mouser: Mouser
     assert len(web.requests) == asked
 
 
+def test_longer_numbers_are_named_when_there_is_no_such_part(web: FakeWeb, mouser: Mouser) -> None:
+    longer = [product(ManufacturerPartNumber=f"B4B-PH-K-S(LF)({n})") for n in range(6)]
+    web.on(PART, found(*longer, product(ManufacturerPartNumber="B4B-XH")))
+    matches = mouser.part("b4b-ph-k-s")
+    assert matches.parts == []
+    (note,) = matches.notes
+    assert "begin with it: B4B-PH-K-S(LF)(0), B4B-PH-K-S(LF)(1)," in note
+    assert "(4) and 1 more." in note
+    assert "XH" not in note
+    assert mouser.part("B4B").notes == []
+
+
 def test_a_plain_message_is_passed_on(web: FakeWeb, mouser: Mouser) -> None:
     web.on(PART, answer({"Message": "The request is invalid."}, 400))
     with pytest.raises(SupplierError, match="HTTP 400: The request is invalid"):
