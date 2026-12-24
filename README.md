@@ -4,16 +4,17 @@ Looks up electronic and mechanical parts at several suppliers: stock, price brea
 quantities, lifecycle, product page and datasheet. It also saves datasheets, CAD files and
 images, fills carts, and orders them after an explicit approval. It is a command line tool and
 an [MCP](https://modelcontextprotocol.io) server that gives agents the lookups and downloads.
+Gives agents an edge towards building BOMs programmatically.
 
-You bring your own API keys (BYOK). AutomationDirect lookups work without one.
+BYOK - Bring your own API keys.
 
-| Supplier | Search | Part | Files | Cart | Order | Tried live |
-| --- | --- | --- | --- | --- | --- | --- |
-| [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents | as a list | on its website | all but lists and barcodes |
-| [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo | yes | yes | lookups |
-| [LCSC](https://www.lcsc.com/agent/docs) | yes | yes | datasheet, photos | yes | on its website | no |
-| [McMaster-Carr](https://www.mcmaster.com/help/api/) | | yes | CAD, datasheets, images | | | no |
-| [AutomationDirect](https://www.automationdirect.com/api) | | yes | | | | yes |
+| Supplier | Search | Part | Files | Cart | Order |
+| --- | --- | --- | --- | --- | --- |
+| [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents | as a list | on its website |
+| [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo | yes | yes |
+| [LCSC](https://www.lcsc.com/agent/docs) | yes | yes | datasheet, photos | yes | on its website |
+| [McMaster-Carr](https://www.mcmaster.com/help/api/) | | yes | CAD, datasheets, images | | |
+| [AutomationDirect](https://www.automationdirect.com/api) | | yes | | | |
 
 ## Install
 
@@ -24,10 +25,10 @@ uv tool install --python '>=3.12' 'cuttape[mcp]'
 `pipx install 'cuttape[mcp]'` works too. The `mcp` extra is only for the MCP server. cuttape
 needs Python 3.12 or newer, on macOS or Linux.
 
-## Setup: bring your own keys
+## Setup
 
-Register with one supplier or several, accept their terms, and use your own keys and quota. There
-is no cuttape server: a key is sent from your machine to the supplier that issued it only.
+Register with one or more suppliers, accept their terms. Use your own keys/quota. There
+is no cuttape server: a key is sent from your machine to the supplier's API only.
 `cuttape suppliers` shows which credentials are missing. Each goes on one line of its own file in
 `~/.config/cuttape/`, with mode 600, or in an environment variable such as
 `CUTTAPE_MOUSER_API_KEY`. Do not paste keys into an agent's chat.
@@ -82,9 +83,7 @@ answer was lost or unclear. The MCP server cannot order.
 ## Limits and terms
 
 Calls are counted in `~/.cache/cuttape/` against each supplier's limits, over 24 hours, for this
-machine only. Part data is not stored. Read the suppliers' terms before publishing results or bulk
-lookups. McMaster-Carr wants written consent before its data is shared, so the MCP server offers it
-only with `agents = true` under `[mcmaster]`. An agent that can run commands can still use the CLI.
+machine only.
 
 ## Development
 
@@ -93,7 +92,3 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]' && pre-commit install
 .venv/bin/pytest
 git ls-files --cached --others --exclude-standard -z | xargs -0 pre-commit run --files
 ```
-
-The tests contact no supplier. To release, set `version` in `pyproject.toml`, commit, push, run
-`gh release create vX.Y.Z --title "cuttape X.Y.Z" --notes-file NOTES.md`, and approve the
-`release` deployment. It publishes to [PyPI](https://pypi.org/project/cuttape/).
