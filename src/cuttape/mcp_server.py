@@ -1,63 +1,67 @@
 """
-MCP server for AI agents (`cuttape mcp`): the lookups of the CLI as two read-only tools.
+MCP server for AI agents (`cuttape mcp`): lookups at all suppliers.
+
+It can neither fill carts nor order: its clients are made for reading only. The annotations
+of the tools are evaluated when `build` runs, since the suppliers on offer depend on the
+config, so this module does without `from __future__ import annotations`.
 """
 
-from __future__ import annotations
-
+from collections.abc import Mapping, Sequence
 from importlib.metadata import version
-from typing import TYPE_CHECKING, Annotated, Any, override
+from typing import Annotated, Any, Literal, override
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import Field
 
-from cuttape import lookup
+from cuttape import lookup, suppliers
+from cuttape.config import Config
+from cuttape.errors import ConfigError
+from cuttape.suppliers import SUPPLIERS, Connect
+from cuttape.transport import Effect
 
-if TYPE_CHECKING:
-    from cuttape.suppliers.digikey import DigiKey
-
+# Some clients cut this at 2048 characters, with the suppliers filled in. What is about one tool
+# is in the description of that tool.
 _INSTRUCTIONS = """\
-Looks up electronic and mechanical parts at DigiKey. Nothing can be ordered or changed.
+Looks up electronic and mechanical parts at several suppliers. It cannot order anything.
 
-Use get_part for a known part number and search_parts otherwise. status is found, no_match
-or failed. A failed lookup has an error: tell the user, since it does not mean that DigiKey
-does not sell the part.
+{suppliers}
 
-null means unknown: do not report it as zero, out of stock or in stock. may_be_stale_hours
-says how old the data can be: check stock that matters with get_part and the DigiKey number.
+Read the notes in every result: they say what was left out, what matched only by another number,
+what the supplier does not sell to the user, and what to try next. An entry with an error failed:
+tell the user, since the supplier can still sell the part. null means unknown: do not report it
+as zero, out of stock or in stock.
 
-An order is filled from one offer. A part's stock is that of its largest single offer,
-which can be a third party's or have a high minimum: look at the offers before relying on
-it. To price a quantity, take an offer whose stock and min_order_quantity allow it.
-price_breaks lists [quantity, unit price] pairs in the result's currency: use the last one
-whose quantity is not above the one needed. Offers of one part can share the same stock,
-so do not add it up. A reel often has a minimum of thousands: take Cut Tape for small
-quantities. marketplace true means that a third party sells and ships the offer, and a
-separate shipping fee may apply.
+Check the datasheet before proposing a substitute, or say that it was not checked. Name the
+supplier and retrieved_at with the data you pass on.
 
-Wire, cable and tubing are sold by the foot when an offer is a Digi-Spool or its minimum is
-the length of the spool in feet. Quantity, stock and price are then per foot, even when the
-description gives the length of a whole spool.
+For a project, {choosing} Each supplier ships on its own, so use few, and look for what is missing
+at those already chosen first. When the user limits a task to some suppliers, pass them as
+`suppliers` in every call.
 
-A description does not hold every rating or dimension. Check the datasheet before proposing
-a substitute, or say that it was not checked.
-
-Read notes: they say when matches were left out, how to widen a search that found nothing,
-and when a part was matched by another spelling of its number.
-
-When passing data on, name DigiKey as its source and give its retrieved_at. DigiKey allows
-1000 calls a day, so do not look up long lists unasked. After the error daily_quota do not
-try again before retry_after_s.
+The user brings the API keys. When one is missing or refused, say for which supplier, and that
+`cuttape suppliers` shows the setup. Never ask for a key in the chat. Calls per day are limited:
+look up no long lists unasked, and after the error daily_quota wait for retry_after_s.
 """
+_BY_RANK = """\
+take a part from the supplier the user prefers when it fits, and say what
+another supplier would save when that is much."""
+_BY_OFFER = "take a part from the supplier with the better offer."
+_OFF = "Turned off by the user. Propose nothing from there, and do not get its data in another way."
+_NO_KEYS = "Keys are missing."
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
 
 class _StrictServer(MCPServer):
     """
     Refuses arguments a tool does not have. The library drops them, so that a misspelled or
-    made-up option looks as if it had worked.
+    made-up option looks as if it had worked. For a supplier that is not offered, it says why.
     """
+
+    def __init__(self, instructions: str, not_offered: Mapping[str, str]) -> None:
+        super().__init__("cuttape", version=version("cuttape"), instructions=instructions)
+        self._not_offered = not_offered
 
     @override
     async def list_tools(self) -> list[Tool]:
@@ -78,39 +82,136 @@ class _StrictServer(MCPServer):
                 raise ToolError(
                     f"{name} has no argument {', '.join(unknown)}. It takes {', '.join(known)}."
                 )
+        asked = [arguments.get("supplier"), *_listed(arguments.get("suppliers"))]
+        for supplier in (a for a in asked if isinstance(a, str)):
+            if reason := self._not_offered.get(supplier):
+                setup = " `cuttape suppliers` shows the setup." if reason == _NO_KEYS else ""
+                raise ToolError(f"{supplier} cannot be asked. {reason}{setup}")
         return await super().call_tool(name, arguments, context)
 
 
-def build(digikey: DigiKey) -> MCPServer:
+def _listed(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def offered(config: Config) -> list[str]:
     """
-    The server over a DigiKey client; the CLI runs it on stdio.
+    The suppliers agents may use, the preferred first: those that are set up, and the default
+    ones, whose errors say what is missing.
     """
-    server = _StrictServer("cuttape", version=version("cuttape"), instructions=_INSTRUCTIONS)
+    on = suppliers.enabled(config)
+    return [n for n in on if n in config.suppliers or suppliers.ready(config, n)]
+
+
+def _not_offered(config: Config, names: Sequence[str]) -> dict[str, str]:
+    """
+    Why agents cannot use each of the other suppliers.
+    """
+    on = suppliers.enabled(config)
+    reasons = {}
+    for name in SUPPLIERS:
+        if name in names:
+            continue
+        reasons[name] = _OFF if name not in on else _NO_KEYS
+    return reasons
+
+
+def _choice(config: Config, names: Sequence[str]) -> str:
+    """
+    What agents should know about the user's choice of suppliers.
+    """
+    preferred = _preferred(config, names)
+    if preferred:
+        said = f"The user prefers {', then '.join(preferred)}."
+        if others := [n for n in names if n not in preferred]:
+            said += f" Also here: {', '.join(others)}."
+    else:
+        said = f"The suppliers here: {', '.join(names)}. The user has not said which to prefer."
+    reasons = _not_offered(config, names)
+    for reason in dict.fromkeys(reasons.values()):
+        said += f"\nNot here: {', '.join(n for n in reasons if reasons[n] == reason)}. {reason}"
+    return said
+
+
+def _preferred(config: Config, names: Sequence[str]) -> list[str]:
+    return [n for n in config.suppliers if n in names] if config.ranked else []
+
+
+def build(config: Config, connect: Connect = suppliers.connect) -> MCPServer:
+    """
+    The server; the CLI runs it on stdio. `connect` makes the clients.
+
+    Raises `ConfigError` when the config names a supplier that does not exist, or turns off all
+    that agents could use.
+    """
+    names = offered(config)
+    if not names:
+        raise ConfigError("no supplier is left for agents: see `cuttape suppliers`")
+    default = [n for n in config.suppliers if n in names] or names[:1]
+    clients = {name: connect(config, name, (Effect.READ,)) for name in names}
+    choosing = _BY_RANK if _preferred(config, names) else _BY_OFFER
+    instructions = _INSTRUCTIONS.format(suppliers=_choice(config, names), choosing=choosing)
+    server = _StrictServer(instructions, _not_offered(config, names))
+
+    Several = Annotated[  # noqa: N806 - a type
+        list[Literal[*names]] | None,  # ty: ignore[invalid-type-form]
+        Field(description=f"Who to ask. Default: {', '.join(default)}.", min_length=1),
+    ]
+    Number = Annotated[  # noqa: N806 - a type
+        str, Field(description="The whole manufacturer or supplier number.", pattern=r"\S")
+    ]
+
+    def asked(chosen: Sequence[str] | None) -> list[Any]:
+        return [clients[name] for name in dict.fromkeys(chosen or default)]
+
+    def not_asked(chosen: Sequence[str] | None) -> list[str]:
+        return [name for name in names if name not in (chosen or default)]
 
     def search_parts(
         keywords: Annotated[str, Field(description="What to search for.", pattern=r"\S")],
+        suppliers: Several = None,
         limit: Annotated[
-            int, Field(description="Most parts to return.", ge=1, le=lookup.MAX_LIMIT)
+            int, Field(description="Most parts per supplier.", ge=1, le=lookup.MAX_LIMIT)
         ] = lookup.DEFAULT_LIMIT,
         in_stock: Annotated[bool, Field(description="Only parts in stock.")] = False,
     ) -> dict[str, Any]:
         """
-        Search parts by keywords, such as a value, a package or part of a part number.
+        Search parts by keywords, such as a value, a package or part of a part number. For a
+        known number use get_part, whose description explains offers and prices.
         """
-        return lookup.search(digikey, keywords.strip(), limit, in_stock=in_stock)
+        return lookup.search(
+            asked(suppliers),
+            keywords.strip(),
+            limit,
+            in_stock=in_stock,
+        )
 
     def get_part(
-        part_number: Annotated[
-            str,
-            Field(description="The whole manufacturer or DigiKey number.", pattern=r"\S"),
-        ],
+        part_number: Number,
+        suppliers: Several = None,
     ) -> dict[str, Any]:
         """
         Look up one exact part number. Several parts come back when several manufacturers
-        use it.
-        """
-        return lookup.part(digikey, part_number.strip())
+        use it. A description does not hold every rating and dimension: the datasheet does.
 
-    server.add_tool(search_parts, annotations=_READ)
-    server.add_tool(get_part, annotations=_READ)
+        An order is filled from one offer. A part's stock is that of its largest single offer,
+        which can be a third party's or have a high minimum. To price a quantity, take an offer
+        whose stock, min_order_quantity and order_multiple allow it. price_breaks lists
+        [quantity, unit price] pairs in the entry's currency: use the last one whose quantity is
+        not above the one needed. Offers of one part can share the same stock, so do not add it
+        up. marketplace true means that a third party sells and ships the offer, and a separate
+        shipping fee may apply. Wire, cable and tubing are sold by the foot when an offer is a
+        Digi-Spool or its minimum is the length of the spool in feet.
+
+        may_be_stale_hours says how old the data can be: check stock that matters by the
+        supplier's own number.
+        """
+        return lookup.part(
+            asked(suppliers),
+            part_number.strip(),
+            not_asked(suppliers),
+        )
+
+    for tool in (search_parts, get_part):
+        server.add_tool(tool, annotations=_READ)
     return server

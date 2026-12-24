@@ -1,12 +1,13 @@
 """
-What suppliers have in common: token handling and part number matching.
+What suppliers have in common: the features a supplier can offer, each as a protocol, and
+the token handling and part number matching that several of them need.
 """
 
 from __future__ import annotations
 
 import hashlib
 import threading
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from cuttape import model
 from cuttape.errors import Code, SupplierError
@@ -15,6 +16,32 @@ from cuttape.state import read_private_json, write_private_json
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
+
+
+@runtime_checkable
+class Searches(Protocol):
+    """
+    Has a keyword search.
+    """
+
+    def search(self, keywords: str, limit: int, *, in_stock: bool) -> model.Matches:
+        """
+        The first `limit` keyword matches.
+        """
+        ...
+
+
+@runtime_checkable
+class LooksUp(Protocol):
+    """
+    Finds a part by its number.
+    """
+
+    def part(self, number: str) -> model.Matches:
+        """
+        The parts with this manufacturer or supplier number.
+        """
+        ...
 
 
 class TokenCache:

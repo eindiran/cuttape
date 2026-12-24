@@ -24,6 +24,8 @@ class Code(StrEnum):
     BAD_RESPONSE = "bad_response"
     # The answer to a change was lost, so it may have been made.
     UNCERTAIN = "uncertain"
+    # The supplier has no such feature, or cuttape does not support it.
+    UNSUPPORTED = "unsupported"
     # A safety rule of cuttape itself forbids the call.
     NOT_ALLOWED = "not_allowed"
     # The call counts, the token or an output file cannot be read or written here.

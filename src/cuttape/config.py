@@ -4,14 +4,23 @@ Settings and credentials.
 Settings come from `~/.config/cuttape/config.toml`, every key of which is optional:
 
 ```toml
+suppliers = ["digikey"]             # asked when a command names none, the preferred first;
+                                    # default: DigiKey
+disabled = ["other"]                # not used at all, whatever keys it has
+
 [digikey]
 site = "US"
 language = "en"
 currency = "USD"
 ```
 
-Each credential comes from its environment variable or, without one, from a file beside
-the config that only its owner can read.
+`CUTTAPE_SUPPLIERS=digikey` in the environment replaces `suppliers` for one run, and turns
+all others off. `CUTTAPE_CONFIG_DIR` names another directory for the config and the credentials.
+Calls are still counted together with those of the usual one.
+
+The user brings the keys: cuttape has none of its own. Each credential comes from its
+environment variable or, without one, from a file beside the config that only its owner can
+read.
 """
 
 from __future__ import annotations
@@ -19,9 +28,9 @@ from __future__ import annotations
 import os
 import stat
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cuttape.errors import Code, ConfigError, SupplierError
 
@@ -30,7 +39,8 @@ if TYPE_CHECKING:
 
 CONFIG_DIR = Path("~/.config/cuttape")
 STATE_DIR = Path("~/.cache/cuttape")
-_DIGIKEY_KEYS = ("site", "language", "currency")
+ONLY_VARIABLE = "CUTTAPE_SUPPLIERS"
+DIR_VARIABLE = "CUTTAPE_CONFIG_DIR"
 
 
 @dataclass(frozen=True)
@@ -44,6 +54,9 @@ class DigiKeySettings:
     currency: str = "USD"
 
 
+_TABLES = {"digikey": DigiKeySettings}
+
+
 @dataclass(frozen=True)
 class Config:
     """
@@ -54,6 +67,13 @@ class Config:
     state_dir: Path
     digikey: DigiKeySettings = field(default_factory=DigiKeySettings)
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ, repr=False)
+    # Asked by default, the preferred first.
+    suppliers: tuple[str, ...] = ("digikey",)
+    # Whether the user set `suppliers`, so that their order says something.
+    ranked: bool = False
+    disabled: tuple[str, ...] = ()
+    # Whether `suppliers` are the only ones to use, for this run.
+    only: bool = False
 
     def credential(self, name: str) -> str:
         """
@@ -66,32 +86,76 @@ class Config:
             return value
         path = self.config_dir / name
         try:
-            mode = path.stat().st_mode
             value = path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
-            value, mode = "", 0
+            value = ""
         except (OSError, UnicodeDecodeError) as e:
             raise SupplierError(
                 Code.NOT_CONFIGURED, f"cannot read {path}: {type(e).__name__}"
             ) from None
         if not value:
             raise SupplierError(Code.NOT_CONFIGURED, f"no credential in {path} or ${variable}")
-        if mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise SupplierError(
-                Code.NOT_CONFIGURED, f"other users can access {path}: run chmod 600 on it"
-            )
+        self.private_file(name)
         if not value.isascii() or not value.isprintable() or " " in value:
             raise SupplierError(Code.NOT_CONFIGURED, f"{path} must hold one line with the key")
         return value
 
+    def private_file(self, name: str) -> Path:
+        """
+        The path of a file in the config directory that only its owner can read.
 
-def load_config(config_dir: Path = CONFIG_DIR, state_dir: Path = STATE_DIR) -> Config:
-    """
-    Read the settings. A missing file gives the defaults.
+        Raises `SupplierError` when it is missing or other users can read it.
+        """
+        path = self.config_dir / name
+        try:
+            mode = path.stat().st_mode
+        except OSError as e:
+            raise SupplierError(
+                Code.NOT_CONFIGURED, f"cannot read {path}: {type(e).__name__}"
+            ) from None
+        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise SupplierError(
+                Code.NOT_CONFIGURED, f"other users can access {path}: run chmod 600 on it"
+            )
+        return path
 
-    Raises `ConfigError` for invalid TOML, an unknown key or a value that is not a string.
+
+def _checked(path: Path, table: str, key: str, value: Any) -> Any:
     """
-    config_dir, state_dir = config_dir.expanduser(), state_dir.expanduser()
+    A setting of the right type. They go into HTTP headers.
+    """
+    name = f"{path}: {table}.{key}"
+    if not isinstance(value, str) or not value.isalnum() or not value.isascii():
+        raise ConfigError(f"{name} must be a string of letters and digits")
+    return value
+
+
+def _names(path: Path, key: str, value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise ConfigError(f"{path}: {key} must be a list of names")
+    return tuple(dict.fromkeys(value))
+
+
+def _config_dir() -> Path:
+    if not (named := os.environ.get(DIR_VARIABLE, "").strip()):
+        return CONFIG_DIR.expanduser()
+    directory = Path(named).expanduser()
+    if not directory.is_dir():
+        # Else a typo would look like missing keys.
+        raise ConfigError(f"{DIR_VARIABLE} names no directory: {directory}")
+    return directory
+
+
+def load_config(config_dir: Path | None = None, state_dir: Path = STATE_DIR) -> Config:
+    """
+    Read the settings, from the directory the user chose if none is given. A missing file
+    gives the defaults.
+
+    Raises `ConfigError` for invalid TOML, an unknown key, a value of the wrong type or a
+    chosen directory that does not exist.
+    """
+    config_dir = config_dir.expanduser() if config_dir else _config_dir()
+    state_dir = state_dir.expanduser()
     path = config_dir / "config.toml"
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -99,14 +163,31 @@ def load_config(config_dir: Path = CONFIG_DIR, state_dir: Path = STATE_DIR) -> C
         document = {}
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         raise ConfigError(f"cannot read {path}: {e}") from e
-    table = document.pop("digikey", {})
+    ranked = "suppliers" in document
+    suppliers = _names(path, "suppliers", document.pop("suppliers", ["digikey"]))
+    if not suppliers:
+        raise ConfigError(f"{path}: suppliers must name at least one")
+    disabled = _names(path, "disabled", document.pop("disabled", []))
+    only = [name.strip() for name in os.environ.get(ONLY_VARIABLE, "").split(",") if name.strip()]
+    tables: dict[str, Any] = {}
+    for name, kind in _TABLES.items():
+        table = document.pop(name, {})
+        if not isinstance(table, dict):
+            raise ConfigError(f"{path}: {name} must be a table")
+        known = {f.name for f in fields(kind)}
+        for key, value in table.items():
+            if key not in known:
+                raise ConfigError(f"{path}: unknown key {name}.{key}")
+            _checked(path, name, key, value)
+        tables[name] = kind(**table)
     if document:
         raise ConfigError(f"{path}: unknown key {next(iter(document))}")
-    if not isinstance(table, dict):
-        raise ConfigError(f"{path}: digikey must be a table")
-    for key, value in table.items():
-        if key not in _DIGIKEY_KEYS:
-            raise ConfigError(f"{path}: unknown key digikey.{key}")
-        if not isinstance(value, str) or not value.isalnum() or not value.isascii():
-            raise ConfigError(f"{path}: digikey.{key} must be a string of letters and digits")
-    return Config(config_dir, state_dir, DigiKeySettings(**table))
+    return Config(
+        config_dir,
+        state_dir,
+        suppliers=tuple(dict.fromkeys(only)) or suppliers,
+        ranked=ranked or bool(only),
+        disabled=disabled,
+        only=bool(only),
+        **tables,
+    )

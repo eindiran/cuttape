@@ -1,10 +1,14 @@
 # cuttape
 
-Looks up electronic and mechanical parts at [DigiKey](https://www.digikey.com): stock,
-price breaks, minimum quantities, lead time, lifecycle, product page and datasheet. It is a
-command line tool and an [MCP](https://modelcontextprotocol.io) server for agents. It only
-reads: the [endpoints it can call](https://github.com/eindiran/cuttape/blob/master/src/cuttape/suppliers/digikey.py)
-are a fixed list without carts, orders, quotes, lists or accounts.
+Looks up electronic and mechanical parts at one or more suppliers: stock, price breaks, order
+quantities, lifecycle, product page and datasheet. It cannot order. It is a command line tool and
+an [MCP](https://modelcontextprotocol.io) server that gives agents the same lookups.
+
+You bring your own API keys (BYOK).
+
+| Supplier | Search | Part |
+| --- | --- | --- |
+| [DigiKey](https://developer.digikey.com) | yes | yes |
 
 ## Install
 
@@ -13,78 +17,57 @@ uv tool install --python '>=3.12' 'cuttape[mcp]'
 ```
 
 `pipx install 'cuttape[mcp]'` works too. The `mcp` extra is only for the MCP server. cuttape
-needs Python 3.12 or newer, on macOS or Linux. Without `--python`, uv can pick an older one
-and fail.
+needs Python 3.12 or newer, on macOS or Linux.
 
-## Keys
+## Setup: bring your own keys
 
-Each credential goes on one line of its own file in `~/.config/cuttape/`, or in the
-environment variable.
+Register with a supplier, accept its terms, and use your own keys and quota. There
+is no cuttape server: a key is sent from your machine to the supplier that issued it only.
+`cuttape suppliers` shows which credentials are missing. Each goes on one line of its own file in
+`~/.config/cuttape/`, with mode 600, or in an environment variable such as
+`CUTTAPE_DIGIKEY_CLIENT_ID`. Do not paste keys into an agent's chat.
 
-| File | Variable | Where it comes from |
-| --- | --- | --- |
-| `digikey_client_id` | `CUTTAPE_DIGIKEY_CLIENT_ID` | A production app with the product [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations > Production Apps on [developer.digikey.com](https://developer.digikey.com) |
-| `digikey_client_secret` | `CUTTAPE_DIGIKEY_CLIENT_SECRET` | The same app |
+| Files | Where they come from |
+| --- | --- |
+| `digikey_client_id`, `digikey_client_secret` | A production app with [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations on developer.digikey.com. |
 
-The files must be readable by their owner only:
-
-```bash
-mkdir -p ~/.config/cuttape && touch ~/.config/cuttape/{digikey_client_id,digikey_client_secret} && chmod 600 ~/.config/cuttape/digikey_*
-```
-
-`~/.config/cuttape/config.toml` is optional. It sets the locale and currency. Its keys are
-listed in [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py).
+[config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py) lists the
+keys of the optional `~/.config/cuttape/config.toml`. `suppliers` names those that are asked by
+default, the preferred first, and `disabled` turns some off. For one run, or in one project's MCP
+settings, `CUTTAPE_SUPPLIERS` allows only the suppliers it names and `CUTTAPE_CONFIG_DIR` names
+another folder for config and keys. The MCP server reads them at start.
 
 ## Commands
 
 | Command | Does |
 | --- | --- |
-| `cuttape search KEYWORDS` | Searches by keywords. `--limit N` (up to 50), `--in-stock` |
-| `cuttape part NUMBER` | Looks up one exact manufacturer or DigiKey number |
-| `cuttape mcp` | Serves the two as the MCP tools `search_parts` and `get_part` over stdio |
+| `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock` |
+| `cuttape part NUMBER` | Looks up one manufacturer or supplier number |
+| `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 
-`--json` prints one JSON document, whose fields are described in
-[model.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/model.py). `cuttape --help` lists the exit statuses.
+`--from digikey` or `--from all` chooses suppliers. `--json` prints one JSON document, whose
+fields [model.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/model.py)
+describes. `cuttape --help` lists the exit statuses.
 
-- `null`, or `unknown` in text, means that DigiKey did not state the value.
-- DigiKey's keyword search data can be 24 hours old, which `may_be_stale_hours` says.
-  `part` returns current data, except for a number that several manufacturers use or that
-  DigiKey spells differently: those come from the keyword search. Look one up by its DigiKey
-  number for current data.
-- A part's `stock` is the most that one of its offers can supply, since an order is filled
-  from one offer.
-- DigiKey's API does not state an order multiple.
-
-Register the server in Claude Code:
-
-```bash
-claude mcp add --scope user cuttape -- cuttape mcp
-```
+- `null`, or `unknown` in text, means that the supplier did not state the value.
+- A part's `stock` is the most that one of its offers can supply.
+- `part` returns DigiKey's current data, except for numbers that several manufacturers use:
+  those come from its keyword search and can be 24 hours old.
 
 ## Limits and terms
 
-DigiKey [allows](https://developer.digikey.com/documentation) 120 calls per minute and 1000
-per day. Calls are counted in `~/.cache/cuttape/`, over the last 24 hours, for all runs on
-the machine. That directory also holds the DigiKey token. Part data is never stored.
-
-Read [DigiKey's agreement](https://developer.digikey.com/api-user-agreement) before
-publishing results or looking up parts in bulk.
+Calls are counted in `~/.cache/cuttape/` against each supplier's limits, over 24 hours, for this
+machine only. Part data is not stored. Read the suppliers' terms before publishing results or bulk
+lookups.
 
 ## Development
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
-pre-commit install
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]' && pre-commit install
 .venv/bin/pytest
 git ls-files --cached --others --exclude-standard -z | xargs -0 pre-commit run --files
 ```
 
-The tests use made-up answers shaped after the published API spec and do not contact
-DigiKey.
-
-To release, set `version` in `pyproject.toml`, commit and push, and run
-`gh release create vX.Y.Z --title "cuttape X.Y.Z" --notes-file NOTES.md`.
-[release.yml](https://github.com/eindiran/cuttape/blob/master/.github/workflows/release.yml)
-then tests and builds the package and, once the `release` deployment is approved, publishes it to
-[PyPI](https://pypi.org/project/cuttape/). A published version cannot be replaced.
+The tests contact no supplier. To release, set `version` in `pyproject.toml`, commit, push, run
+`gh release create vX.Y.Z --title "cuttape X.Y.Z" --notes-file NOTES.md`, and approve the
+`release` deployment. It publishes to [PyPI](https://pypi.org/project/cuttape/).

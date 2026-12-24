@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -29,10 +29,12 @@ class Offer:
     One way to order a part, such as one packaging.
     """
 
-    distributor_part_number: str | None
+    supplier_part_number: str | None
     packaging: str | None
     stock: int | None
     min_order_quantity: int | None
+    # The quantity ordered has to be a multiple of this.
+    order_multiple: int | None
     # Sold and shipped by a third party through the supplier.
     marketplace: bool | None
     price_breaks: list[PriceBreak]
@@ -56,6 +58,8 @@ class Part:
     product_url: str | None
     datasheet_url: str | None
     offers: list[Offer]
+    # What the supplier says about buying it, such as a region limit or a replacement.
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

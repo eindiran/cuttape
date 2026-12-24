@@ -55,17 +55,6 @@ _MAX_PRODUCTS = 50
 _KEYWORD_AGE_H = 24
 # A token is renewed this long before it expires (seconds). They last about 10 minutes.
 _RENEW_EARLY_S = 60.0
-_NO_PART_NOTE = (
-    "DigiKey has no part with this number. Search by keywords instead (search_parts), with the "
-    "start of the number or a description."
-)
-_NO_STOCK_NOTE = (
-    "Nothing in stock matches. Search again without the in-stock filter: the part may be sold out."
-)
-_NO_MATCH_NOTE = (
-    "DigiKey matches only parts that fit every word. Use fewer words, or write sizes and values "
-    "the way DigiKey does: M3X0.5, 0.1uF, 10 kOhms."
-)
 
 
 def _message(response: Response) -> str:
@@ -148,26 +137,13 @@ class DigiKey:
         if total is None and not products:
             # DigiKey leaves the count out when nothing matches.
             total = 0
-        shown = found[:limit]
-        notes = []
-        if not shown and in_stock:
-            notes.append(_NO_STOCK_NOTE)
-        elif not shown:
-            notes.append(_NO_MATCH_NOTE)
-        elif len(found) > limit or (total or 0) > len(products):
-            advice = (
-                f"Raise the limit to {total} to see all."
-                if total and total <= _MAX_PRODUCTS
-                else "Add words to narrow the search."
-            )
-            notes.append(f"Only {len(shown)} of {total or 'more'} matches are shown. {advice}")
         return model.Matches(
             total_matches=total,
             retrieved_at=retrieved_at,
             may_be_stale_hours=_KEYWORD_AGE_H,
             currency=_currency(answer),
-            notes=notes,
-            parts=shown,
+            notes=[],
+            parts=found[:limit],
         )
 
     def _keyword(
@@ -209,7 +185,7 @@ class DigiKey:
             retrieved_at=model.timestamp(self._now()),
             may_be_stale_hours=stale_hours,
             currency=_currency(answer),
-            notes=notes if found else [*notes, _NO_PART_NOTE],
+            notes=notes,
             parts=[_part(p) for p in found],
         )
 
@@ -363,10 +339,12 @@ def _lifecycle(product: dict[str, Any]) -> str | None:
 def _offer(variation: dict[str, Any]) -> model.Offer:
     marketplace = variation.get("MarketPlace")
     return model.Offer(
-        distributor_part_number=model.text(variation.get("DigiKeyProductNumber")),
+        supplier_part_number=model.text(variation.get("DigiKeyProductNumber")),
         packaging=model.text(model.mapping(variation.get("PackageType")).get("Name")),
         stock=model.count(variation.get("QuantityAvailableforPackageType")),
         min_order_quantity=model.positive(variation.get("MinimumOrderQuantity")),
+        # The API has no such field.
+        order_multiple=None,
         marketplace=marketplace if isinstance(marketplace, bool) else None,
         price_breaks=[
             model.PriceBreak(quantity, model.price(entry.get("UnitPrice")))

@@ -1,34 +1,55 @@
 """
-The `cuttape` command: part lookup at DigiKey.
+The `cuttape` command: part lookup at several suppliers.
+
+Each command makes one JSON document. `render` turns it into text without `--json`.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import os
 import sys
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
-from cuttape import lookup
+from cuttape import lookup, render, suppliers
 from cuttape.config import load_config
-from cuttape.errors import ConfigError
+from cuttape.errors import ConfigError, SupplierError
 from cuttape.lookup import Status
+from cuttape.suppliers import SUPPLIERS
+from cuttape.transport import Effect
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from cuttape.config import Config
-    from cuttape.suppliers.digikey import DigiKey
+    from cuttape.suppliers import Connect
+
+    type Command = Callable[[argparse.Namespace, Config, Connect], dict[str, Any]]
+    type Render = Callable[[dict[str, Any]], Iterator[str]]
 
 _USAGE_EXIT = 2
-_EXIT = {Status.FOUND: 0, Status.NO_MATCH: 1, Status.FAILED: 3}
+_ALL = "all"
+_OK = "ok"
+_EXIT = {
+    _OK: 0,
+    Status.FOUND: 0,
+    Status.NO_MATCH: 1,
+    Status.FAILED: 3,
+    Status.PARTIAL: 4,
+}
 _EPILOG = """\
 exit status:
-  0  at least one match
+  0  done, or at least one match
   1  no match
   2  the command line or the config file cannot be used
-  3  the lookup failed
+  3  failed
+  4  some suppliers, files or parts are missing, the others are printed
+
+You bring your own API keys: `cuttape suppliers` shows which are set up and which are missing.
+`cuttape COMMAND --help` explains one command.
 """
 
 
@@ -39,123 +60,155 @@ def _limit(value: str) -> int:
     return number
 
 
-def _query(value: str) -> str:
+def _text(value: str) -> str:
     if not value.strip():
         raise argparse.ArgumentTypeError("must not be empty")
     return value.strip()
 
 
+def _several(value: str) -> list[str]:
+    try:
+        return [_ALL] if value == _ALL else suppliers.known(value.split(","))
+    except ConfigError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _search(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    clients = [connect(config, n, (Effect.READ,)) for n in _asked(args, config)]
+    return lookup.search(clients, args.query, args.limit, in_stock=args.in_stock)
+
+
+def _part(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    names = _asked(args, config)
+    others = [n for n in suppliers.enabled(config) if n not in names and suppliers.ready(config, n)]
+    clients = [connect(config, n, (Effect.READ,)) for n in names]
+    return lookup.part(clients, args.query, others)
+
+
+def _asked(args: argparse.Namespace, config: Config) -> list[str]:
+    """
+    The suppliers a lookup goes to. "all" means those that are turned on and set up.
+    """
+    if args.suppliers and args.suppliers != [_ALL]:
+        return suppliers.allowed(config, args.suppliers)
+    default = suppliers.default(config)
+    if not args.suppliers:
+        return default
+    return [n for n in suppliers.enabled(config) if suppliers.ready(config, n)] or default
+
+
+def _overview(_args: argparse.Namespace, config: Config, _connect: Connect) -> dict[str, Any]:
+    return {"status": _OK, "suppliers": suppliers.overview(config)}
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cuttape",
-        description="Look up parts at DigiKey. Nothing is ordered or changed.",
+        description="Look up electronic and mechanical parts at several suppliers.",
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=version("cuttape"))
-    commands = parser.add_subparsers(dest="command", required=True)
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--json", action="store_true", help="print one JSON document")
-    search = commands.add_parser("search", parents=[common], help="search by keywords")
-    search.add_argument("query", type=_query, metavar="KEYWORDS")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    output = argparse.ArgumentParser(add_help=False)
+    output.add_argument("--json", action="store_true", help="print one JSON document")
+
+    def add(
+        to: Any, name: str, about: str, command: Command, show: Render, *parents: Any
+    ) -> argparse.ArgumentParser:
+        made = to.add_parser(name, parents=[output, *parents], help=about, description=about)
+        made.set_defaults(run=command, show=show)
+        return made
+
+    names = ", ".join(SUPPLIERS)
+    several = argparse.ArgumentParser(add_help=False)
+    several.add_argument(
+        "--from",
+        dest="suppliers",
+        type=_several,
+        metavar="SUPPLIER[,...]",
+        help=f'some of {names}, or "all" that are on and set up (default: see config)',
+    )
+
+    number = argparse.ArgumentParser(add_help=False)
+    number.add_argument(
+        "query", type=_text, metavar="NUMBER", help="the manufacturer's or supplier's number"
+    )
+
+    search = add(commands, "search", "search by keywords", _search, render.lookup, several)
+    search.add_argument("query", type=_text, metavar="KEYWORDS")
     search.add_argument(
         "--limit",
         type=_limit,
         default=lookup.DEFAULT_LIMIT,
-        help=f"most parts to show, up to {lookup.MAX_LIMIT} (default: {lookup.DEFAULT_LIMIT})",
+        help=f"most parts per supplier, up to {lookup.MAX_LIMIT} (default: {lookup.DEFAULT_LIMIT})",
     )
     search.add_argument("--in-stock", action="store_true", help="only parts in stock")
-    part = commands.add_parser("part", parents=[common], help="look up one exact part number")
-    part.add_argument(
-        "query", type=_query, metavar="NUMBER", help="the manufacturer's or DigiKey's number"
+    add(commands, "part", "look up one part number", _part, render.lookup, several, number)
+    add(
+        commands,
+        "suppliers",
+        "show what each supplier can do and needs",
+        _overview,
+        render.suppliers,
     )
-    commands.add_parser("mcp", help="serve the lookups as MCP tools over stdio")
+    commands.add_parser("mcp", help="serve lookups to agents as MCP tools over stdio")
     return parser
 
 
-def _shown(value: object) -> str:
-    return "unknown" if value is None else str(value)
-
-
-def _part_lines(part: dict[str, Any], currency: str | None) -> Iterator[str]:
+def run(argv: Sequence[str], connect: Connect = suppliers.connect) -> int:
     """
-    One part of the JSON document as text.
-    """
-    lead = part["lead_time_days"]
-    yield f"  {_shown(part['manufacturer_part_number'])}  {_shown(part['manufacturer'])}"
-    yield f"    {_shown(part['description'])}"
-    yield (
-        f"    stock {_shown(part['stock'])}, "
-        f"lead time {'unknown' if lead is None else f'{lead} days'}, "
-        f"lifecycle {_shown(part['lifecycle'])}"
-    )
-    for offer in part["offers"]:
-        third_party = ", third-party seller" if offer["marketplace"] else ""
-        yield (
-            f"    {_shown(offer['distributor_part_number'])} ({_shown(offer['packaging'])}): "
-            f"stock {_shown(offer['stock'])}, "
-            f"min {_shown(offer['min_order_quantity'])}{third_party}"
-        )
-        prices = [
-            f"{quantity}+ {_shown(price)} {currency or ''}".rstrip()
-            for quantity, price in offer["price_breaks"]
-        ]
-        yield f"      price {', '.join(prices) or 'unknown'}"
-    yield f"    product {_shown(part['product_url'])}"
-    yield f"    datasheet {_shown(part['datasheet_url'])}"
-
-
-def _lines(document: dict[str, Any]) -> Iterator[str]:
-    """
-    The JSON document as text.
-    """
-    if error := document["error"]:
-        retry = error["retry_after_s"]
-        later = "" if retry is None else f" (try again in {retry:.0f} s)"
-        yield f"failed, {error['code']}: {error['message']}{later}"
-        return
-    parts, stale = document["parts"], document["may_be_stale_hours"]
-    age = f", data up to {stale} h old" if stale else ""
-    yield (
-        f"DigiKey: {len(parts)} of {_shown(document['total_matches'])} matches, "
-        f"retrieved {document['retrieved_at']}{age}"
-    )
-    yield from (f"  note: {note}" for note in document["notes"])
-    for part in parts:
-        yield from _part_lines(part, document["currency"])
-
-
-def run(argv: Sequence[str], build: Callable[[Config], DigiKey] = lookup.connect) -> int:
-    """
-    Run one command and return its exit status. `build` makes the DigiKey client.
+    Run one command and return its exit status. `connect` makes the clients.
     """
     args = _parser().parse_args(argv)
+    document: dict[str, Any]
     try:
-        digikey = build(load_config())
+        config = load_config()
+        if args.command == "mcp":
+            return _serve(config, connect)
+        document = args.run(args, config, connect)
     except ConfigError as e:
         print(f"cuttape: {e}", file=sys.stderr)
         return _USAGE_EXIT
-    if args.command == "mcp":
-        try:
-            from cuttape import mcp_server  # noqa: PLC0415 - needs the mcp extra
-        except ModuleNotFoundError as e:
-            print(f"cuttape: {e.name} is missing: install cuttape[mcp]", file=sys.stderr)
-            return _USAGE_EXIT
-        mcp_server.build(digikey).run("stdio")
-        return 0
-    if args.command == "search":
-        document = lookup.search(digikey, args.query, args.limit, in_stock=args.in_stock)
-    else:
-        document = lookup.part(digikey, args.query)
+    except (SupplierError, OSError) as e:
+        document = {"status": str(Status.FAILED), "error": lookup.failure(e)}
     if args.json:
-        print(json.dumps(document, indent=2))
+        _print(json.dumps(document, indent=2))
+    elif document.get("error"):
+        _print(render.error(document["error"]))
     else:
-        print("\n".join(_lines(document)))
-    return _EXIT[Status(document["status"])]
+        _print("\n".join(args.show(document)))
+    return _EXIT[document["status"]]
+
+
+def _print(text: str) -> None:
+    """
+    Print, and stop quietly when the reader has gone, as with `| head`. The command has done
+    its work by then, so its exit status stays.
+    """
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        # Python flushes stdout again when it exits, which would fail once more.
+        with open(os.devnull, "wb") as nowhere:
+            os.dup2(nowhere.fileno(), sys.stdout.fileno())
+
+
+def _serve(config: Config, connect: Connect) -> int:
+    try:
+        from cuttape import mcp_server  # noqa: PLC0415 - needs the mcp extra
+    except ModuleNotFoundError as e:
+        print(f"cuttape: {e.name} is missing: install cuttape[mcp]", file=sys.stderr)
+        return _USAGE_EXIT
+    mcp_server.build(config, connect).run("stdio")
+    return 0
 
 
 def main() -> None:
     """
     The console entry point.
     """
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # Descriptions have characters that an ASCII terminal cannot show.
+        sys.stdout.reconfigure(errors="replace")
     sys.exit(run(sys.argv[1:]))
