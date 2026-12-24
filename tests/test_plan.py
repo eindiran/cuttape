@@ -4,6 +4,7 @@ The planner: the cheapest way to buy one part, and the choice of suppliers for a
 
 import dataclasses
 import json
+import threading
 from typing import Any
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from cuttape import cli, model
 from cuttape.config import Config
 from cuttape.errors import Code, SupplierError
-from cuttape.plan import Wanted, parse, plan
+from cuttape.plan import PlanCancelledError, Wanted, parse, plan
 from cuttape.suppliers import Connect
 from fakes import FakeWeb
 from test_mouser import PART, found, product
@@ -353,3 +354,34 @@ def test_a_missing_part_has_the_notes_of_the_lookup() -> None:
     document = plan([Near("mouser")], [Wanted("A", 1)])
     (reason,) = document["parts"][0]["unavailable"]
     assert reason["reason"] == "no such part. But A-1 begins with it."
+
+
+def test_progress_and_cancellation() -> None:
+    events: list[tuple[int, int, str]] = []
+    limit = SupplierError(Code.RATE_LIMITED, "used up", 12.0)
+    shop = Shop("mouser", A=[limit, simple(1.0)], B=simple(2.0))
+    plan(
+        [shop],
+        [Wanted("A", 1), Wanted("B", 1)],
+        lambda _: None,
+        on_progress=lambda done, total, msg: events.append((done, total, msg)),
+    )
+    assert events == [
+        (0, 2, "Waiting 12s for mouser rate limit (A)"),
+        (1, 2, "mouser: A"),
+        (2, 2, "mouser: B"),
+    ]
+    cancel = threading.Event()
+    slow = Shop("mouser", A=[limit, simple(1.0)], B=simple(2.0))
+
+    def trigger() -> None:
+        cancel.set()
+
+    timer = threading.Timer(0.05, trigger)
+    timer.start()
+    try:
+        with pytest.raises(PlanCancelledError):
+            plan([slow], [Wanted("A", 1), Wanted("B", 1)], cancelled=cancel)
+    finally:
+        timer.cancel()
+    assert slow.asked == ["A"]

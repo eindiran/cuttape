@@ -160,3 +160,20 @@ def test_the_wait_says_how_many_calls_become_free(tmp_path: Path, clock: Clock) 
     with pytest.raises(SupplierError, match="2 in the first hour") as failure:
         limiter.acquire()
     assert failure.value.retry_after_s == 86400 - 7260
+
+
+def test_told_count_expires_after_a_day_or_after_a_block(tmp_path: Path, clock: Clock) -> None:
+    limiter = RateLimiter(
+        tmp_path / "calls.json", Limits(120, 1000, stated=True), now=clock.now, sleep=clock.sleep
+    )
+    limiter.told(0, 1000)
+    assert limiter.left() == (0, 1000)
+    clock.time += 86401
+    assert limiter.left() == (1000, 1000)
+    limiter.told(0, 1000)
+    limiter.block(3600)
+    assert limiter.left() == (0, 1000)
+    clock.time += 3601
+    assert limiter.left() == (1000, 1000)
+    limiter.told(999, 1000)
+    assert limiter.left() == (999, 1000)

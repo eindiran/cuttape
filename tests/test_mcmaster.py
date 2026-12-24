@@ -18,7 +18,7 @@ import pytest
 from cuttape.config import Config
 from cuttape.errors import Code, SupplierError
 from cuttape.model import FileKind, RemoteFile
-from cuttape.suppliers import Connect
+from cuttape.suppliers import Connect, mcmaster
 from cuttape.suppliers.mcmaster import CertificateSend, McMaster
 from cuttape.transport import Effect, Request, Response
 from fakes import Clock, FakeWeb, answer, body
@@ -291,3 +291,44 @@ def test_wrong_certificate_password_is_a_config_failure(tls_server: str, config:
 def test_missing_certificate_is_named(config: Config) -> None:
     with pytest.raises(SupplierError, match=r"mcmaster_certificate\.pem"):
         CertificateSend(config)(Request("GET", "https://127.0.0.1:1/", {}, None))
+
+
+def test_certificate_is_loaded_once_across_threads(
+    config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = config.config_dir / "mcmaster_certificate.pem"
+    pem.write_text("dummy", encoding="utf-8")
+    pem.chmod(0o600)
+    _password(config, "cert-pass")
+    loads = 0
+    started = threading.Event()
+    finish = threading.Event()
+
+    class FakeContext:
+        post_handshake_auth = False
+
+        def load_cert_chain(self, _path: Any, *, password: str) -> None:
+            nonlocal loads
+            loads += 1
+            started.set()
+            finish.wait(timeout=5)
+            assert password == "cert-pass"
+
+    monkeypatch.setattr(ssl, "create_default_context", FakeContext)
+    monkeypatch.setattr(mcmaster, "urllib_send", lambda _req, _ctx: Response(200, {}, b"ok"))
+    sender = CertificateSend(config)
+    results: list[int] = []
+
+    def call() -> None:
+        results.append(sender(Request("GET", "https://api.mcmaster.com/v1/x", {}, None)).status)
+
+    first = threading.Thread(target=call)
+    second = threading.Thread(target=call)
+    first.start()
+    assert started.wait(timeout=5)
+    second.start()
+    finish.set()
+    first.join(timeout=5)
+    second.join(timeout=5)
+    assert loads == 1
+    assert results == [200, 200]

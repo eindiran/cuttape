@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import threading
 import time
 import urllib.parse
 from http import HTTPStatus
@@ -66,17 +67,43 @@ class Api(Endpoint):
     )
     MEDIA = ("GET", "https://api.digikey.com/products/v4/search/{number}/media", Effect.READ)
 
-    LIST_NEW = ("POST", "https://api.digikey.com/mylists/v1/lists", Effect.ACCOUNT)
-    LIST_ADD = ("POST", "https://api.digikey.com/mylists/v1/lists/{number}/parts", Effect.ACCOUNT)
-    LIST = ("GET", "https://api.digikey.com/mylists/v1/lists/{number}/parts", Effect.READ)
-    BARCODE = ("GET", "https://api.digikey.com/Barcoding/v3/ProductBarcodes/{number}", Effect.READ)
+    LIST_NEW = ("POST", "https://api.digikey.com/mylists/v1/lists", Effect.ACCOUNT, "mylists")
+    LIST_ADD = (
+        "POST",
+        "https://api.digikey.com/mylists/v1/lists/{number}/parts",
+        Effect.ACCOUNT,
+        "mylists",
+    )
+    LIST = (
+        "GET",
+        "https://api.digikey.com/mylists/v1/lists/{number}/parts",
+        Effect.READ,
+        "mylists",
+    )
+    BARCODE = (
+        "GET",
+        "https://api.digikey.com/Barcoding/v3/ProductBarcodes/{number}",
+        Effect.READ,
+        "barcoding",
+    )
     BARCODE_2D = (
         "GET",
         "https://api.digikey.com/Barcoding/v3/Product2DBarcodes/{number}",
         Effect.READ,
+        "barcoding",
     )
-    ORDER = ("GET", "https://api.digikey.com/orderstatus/v4/salesorder/{number}", Effect.READ)
-    ORDERS = ("GET", "https://api.digikey.com/orderstatus/v4/orders", Effect.READ)
+    ORDER = (
+        "GET",
+        "https://api.digikey.com/orderstatus/v4/salesorder/{number}",
+        Effect.READ,
+        "orderstatus",
+    )
+    ORDERS = (
+        "GET",
+        "https://api.digikey.com/orderstatus/v4/orders",
+        Effect.READ,
+        "orderstatus",
+    )
 
 
 # What an app has to be subscribed to for a request, besides product information.
@@ -235,6 +262,7 @@ class DigiKey(Client):
             now=now,
         )
         self._category_names: dict[str, str] = {}
+        self._categories_lock = threading.Lock()
 
     def categories(self, words: str) -> dict[str, str]:
         """
@@ -243,9 +271,11 @@ class DigiKey(Client):
 
         Raises `SupplierError` when there are none or too many.
         """
-        if not self._category_names:
-            self._category_names = dict(_category_names(self._call(Api.CATEGORIES)))
-        names, asked = self._category_names, words.casefold()
+        with self._categories_lock:
+            if not self._category_names:
+                self._category_names = dict(_category_names(self._call(Api.CATEGORIES)))
+            names = self._category_names
+        asked = words.casefold()
         found = {i: n for i, n in names.items() if n.casefold() == asked} or {
             i: n for i, n in names.items() if all(w in n.casefold() for w in asked.split())
         }

@@ -209,6 +209,34 @@ def test_plan_order(web: FakeWeb, config: Config, connect: Connect) -> None:
     assert "prices can be for packs" in refused.content[0].text
 
 
+def test_plan_order_reports_progress_over_mcp(
+    web: FakeWeb, config: Config, connect: Connect
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    web.on("/api/v1/search/partnumber", found(product()))
+    seen: list[tuple[float, float | None, str | None]] = []
+
+    async def on_progress(progress: float, total: float | None, message: str | None) -> None:
+        seen.append((progress, total, message))
+
+    async def main() -> None:
+        async with Client(build(config, connect)) as client:
+            result = await client.call_tool(
+                "plan_order",
+                {
+                    "parts": [{"part_number": "REG1117-33", "quantity": 10}],
+                    "suppliers": ["digikey", "mouser"],
+                },
+                progress_callback=on_progress,
+            )
+            assert not result.is_error
+
+    asyncio.run(main())
+    assert [p for p, _, _ in seen] == [1.0, 2.0]
+    assert all(total == 2.0 for _, total, _ in seen)
+    assert {msg for _, _, msg in seen} == {"digikey: REG1117-33", "mouser: REG1117-33"}
+
+
 def test_no_planner_without_a_supplier_for_it(config: Config, connect: Connect) -> None:
     only = dataclasses.replace(config, suppliers=("automationdirect",), only=True)
     assert "plan_order" not in _tools(only, connect)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
@@ -70,6 +71,20 @@ _UNPAID_NOTE = (
     "Check on Mouser's website that the order was paid. Orders made through the API have been "
     "reported to stay unpaid without an error."
 )
+_GROUP_DIGITS = 3
+_MAX_AFFIX_CHARS = 3
+# Currencies whose totals have no fractional digits, so a single separator before 3 digits
+# is a thousands separator (e.g. "¥1,200" or "1.200 JPY").
+_ZERO_DECIMAL = frozenset({"JPY", "KRW", "VND", "CLP", "HUF", "ISK"})
+_DOT_DECIMAL = frozenset(
+    {"USD", "GBP", "CAD", "AUD", "NZD", "SGD", "HKD", "MXN", "TWD", "CNY", "INR", "CHF"}
+)
+_ZERO_DECIMAL_SYMBOLS = ("¥", "￥", "₩")
+_DOT_DECIMAL_AFFIXES = frozenset(
+    {"$", "US$", "CA$", "A$", "NZ$", "S$", "HK$", "NT$", "MX$", "C$", "£", "₹"}
+)
+_GROUP_SEPARATORS = re.compile(r"['\u2019 \u00a0\u202f]")
+_AMOUNT_PATTERN = re.compile(r"(.*?)\s*([0-9](?:[0-9.,'\u2019\u00a0\u202f ]*[0-9])?)\s*(.*)")
 
 
 def classify(response: Response, retry_after_s: float | None) -> SupplierError | None:
@@ -253,12 +268,14 @@ class Mouser(Client):
         answer = self._order_call(Api.ORDER_OPTIONS, body={"OrderInitialize": {"CartKey": cart_id}})
         options = _checked(answer.get("OrderInitialize"))
         shipping = [
-            model.Choice(str(m.get("Code")), str(m.get("Method")), model.money(m.get("Rate")))
+            choice
             for m in model.mappings(model.mapping(options.get("Shipping")).get("Methods"))
+            if (choice := _shipping_choice(m)) is not None
         ]
         payment = [
-            model.Choice(_payment_code(p), _payment_name(p), None)
+            choice
             for p in model.mappings(model.mapping(options.get("Payment")).get("PaymentTypes"))
+            if (choice := _payment_choice(p)) is not None
         ]
         return shipping, payment
 
@@ -320,12 +337,15 @@ class Mouser(Client):
         if not answer.get("WebOrderId") and not model.text(answer.get("OrderStatusName")):
             raise SupplierError(Code.NOT_FOUND, f"Mouser has no web order {order_id}")
         summary = model.mapping(answer.get("SummaryDetail"))
+        currency = model.text(answer.get("CurrencyCode"))
         return model.OrderState(
             order_id=order_id,
             status=model.text(answer.get("OrderStatusName")),
-            currency=model.text(answer.get("CurrencyCode")),
-            total=_shown_price(summary.get("OrderTotal")),
-            lines=[_history_line(line) for line in model.mappings(answer.get("OrderLines"))],
+            currency=currency,
+            total=_shown_amount(summary.get("OrderTotal"), currency),
+            lines=[
+                _history_line(line, currency) for line in model.mappings(answer.get("OrderLines"))
+            ],
         )
 
     def _order(
@@ -467,14 +487,132 @@ def _lead_time_days(value: Any) -> int | None:
     return int(match[1]) * (7 if match[2].lower() == "week" else 1) or None
 
 
-def _shown_price(value: Any) -> float | None:
+def _shown_amount(value: Any, currency: str | None = None) -> float | None:
     """
-    A price written the US way, such as "$1,234.50".
+    A non-negative amount from a number or a formatted string such as "$1,234.50",
+    "1.234,50 EUR", "1 234,50 €", "CHF 1'234.50" or "¥1,200".
+
+    Returns None when the text is unrecognized or genuinely ambiguous (such as "1,234 EUR").
     """
-    shown = model.text(value) or ""
-    if re.fullmatch(r"\$?(\d+|\d{1,3}(,\d{3})+)\.\d+", shown, re.ASCII):
-        return model.price(float(shown.lstrip("$").replace(",", "")))
-    return None
+    if (numeric := model.money(value)) is not None:
+        return numeric
+    shown = model.text(value)
+    if not shown or not (match := _AMOUNT_PATTERN.fullmatch(shown)):
+        return None
+    prefix, raw, suffix = match[1].strip(), match[2], match[3].strip()
+    if not (_currency_affix(prefix) and _currency_affix(suffix)):
+        return None
+    return model.money(_parse_amount(raw, currency, (prefix, suffix)))
+
+
+def _shown_price(value: Any, currency: str | None = None) -> float | None:
+    """
+    A positive unit price from a number or formatted string. Zero stands for an unstated price.
+    """
+    return _shown_amount(value, currency) or None
+
+
+def _currency_affix(affix: str) -> bool:
+    """
+    Whether text beside an amount is a currency symbol or code (such as "$", "CA$", "EUR",
+    "kr." or "US $"). Rejects signs, prose and stray punctuation.
+    """
+    if not affix:
+        return True
+    parts = affix.split()
+    if len(parts) > 2:  # noqa: PLR2004 - at most a prefix and symbol, such as "US $"
+        return False
+    if len(parts) == 2 and not any(  # noqa: PLR2004
+        unicodedata.category(c) == "Sc" for part in parts for c in part
+    ):
+        return False
+    return all(_currency_token(part) for part in parts)
+
+
+def _currency_token(token: str) -> bool:
+    if token.endswith("."):
+        token = token[:-1]
+        if not token or not token.isalpha():
+            return False
+    return 1 <= len(token) <= _MAX_AFFIX_CHARS and all(
+        c.isalpha() or unicodedata.category(c) == "Sc" for c in token
+    )
+
+
+def _grouped(integer: str, sep: str) -> bool:
+    """
+    Whether `integer` has valid thousands grouping with `sep`, including Indian 2-digit groups
+    with commas (such as "12,34,567").
+    """
+    if re.fullmatch(rf"[1-9][0-9]{{0,2}}(?:{re.escape(sep)}[0-9]{{3}})+", integer):
+        return True
+    return sep == "," and re.fullmatch(r"[1-9][0-9]?(?:,[0-9]{2})+,[0-9]{3}", integer) is not None
+
+
+def _parse_amount(raw: str, currency: str | None, affixes: tuple[str, str]) -> float | None:
+    if _GROUP_SEPARATORS.search(raw):
+        return _parse_spaced(raw)
+    dots, commas = raw.count("."), raw.count(",")
+    if not dots and not commas:
+        return float(raw)
+    if dots and commas:
+        return _parse_mixed(raw)
+    sep = "." if dots else ","
+    if (dots or commas) > 1:
+        return float(raw.replace(sep, "")) if _grouped(raw, sep) else None
+    left, right = raw.split(sep)
+    if len(right) != _GROUP_DIGITS or left.startswith("0") or len(left) > _GROUP_DIGITS:
+        return float(f"{left}.{right}")
+    return _parse_ambiguous(left, right, sep, currency, affixes)
+
+
+def _parse_mixed(raw: str) -> float | None:
+    dec = "." if raw.rfind(".") > raw.rfind(",") else ","
+    thou = "," if dec == "." else "."
+    if raw.count(dec) != 1:
+        return None
+    integer, fraction = raw.split(dec)
+    return float(f"{integer.replace(thou, '')}.{fraction}") if _grouped(integer, thou) else None
+
+
+def _parse_spaced(raw: str) -> float | None:
+    seps = set(_GROUP_SEPARATORS.findall(raw))
+    if len(seps) != 1:
+        return None
+    sep = seps.pop()
+    dec_count = raw.count(".") + raw.count(",")
+    if dec_count > 1:
+        return None
+    if dec_count == 1:
+        dec = "." if "." in raw else ","
+        integer, fraction = raw.split(dec)
+        if not fraction.isdigit() or not _grouped(integer, sep):
+            return None
+        return float(f"{integer.replace(sep, '')}.{fraction}")
+    return float(raw.replace(sep, "")) if _grouped(raw, sep) else None
+
+
+def _parse_ambiguous(
+    left: str, right: str, sep: str, currency: str | None, affixes: tuple[str, str]
+) -> float | None:
+    """
+    A single separator before 3 digits (such as "1,200" or "1.234"), using the currency when it
+    decides whether the separator is thousands or decimal.
+    """
+    inferred = next((a for a in affixes if len(a) == 3 and a.isascii() and a.isupper()), "")  # noqa: PLR2004
+    code = (currency or inferred).upper()
+    joined = " ".join(affixes)
+    if code:
+        zero_decimal = code in _ZERO_DECIMAL
+        dot_decimal = code in _DOT_DECIMAL
+    else:
+        zero_decimal = (
+            any(s in joined for s in _ZERO_DECIMAL_SYMBOLS) and "CN" not in joined.upper()
+        )
+        dot_decimal = any(a in _DOT_DECIMAL_AFFIXES for a in affixes) or "CN¥" in joined.upper()
+    if sep == ".":
+        return float(left + right) if zero_decimal else float(f"{left}.{right}")
+    return float(left + right) if (zero_decimal or dot_decimal) else None
 
 
 def _packaging(product: dict[str, Any]) -> str | None:
@@ -524,7 +662,8 @@ def _part(product: dict[str, Any]) -> model.Part:
                 price_breaks=[
                     model.PriceBreak(
                         quantity,
-                        model.price(entry.get("RawPrice")) or _shown_price(entry.get("Price")),
+                        model.price(entry.get("RawPrice"))
+                        or _shown_price(entry.get("Price"), model.text(entry.get("Currency"))),
                     )
                     for entry in model.mappings(product.get("PriceBreaks"))
                     if (quantity := model.positive(entry.get("Quantity")))
@@ -559,14 +698,14 @@ def _line_notes(line: dict[str, Any]) -> list[str]:
     return notes
 
 
-def _history_line(line: dict[str, Any]) -> model.CartLine:
+def _history_line(line: dict[str, Any], currency: str | None = None) -> model.CartLine:
     product = model.mapping(line.get("ProductInfo"))
     return model.CartLine(
         supplier_part_number=model.text(product.get("MouserPartNumber")),
         description=model.text(product.get("PartDescription")),
         quantity=model.count(line.get("Quantity")),
-        unit_price=model.price(line.get("UnitPrice")),
-        total=model.money(line.get("ExtPrice")),
+        unit_price=_shown_price(line.get("UnitPrice"), currency),
+        total=_shown_amount(line.get("ExtPrice"), currency),
         problem=None,
     )
 
@@ -585,14 +724,21 @@ def _cart(answer: dict[str, Any]) -> model.Cart:
     )
 
 
-def _payment_code(payment: dict[str, Any]) -> str:
-    card = model.text(payment.get("CreditCardLastFourDigits"))
-    return f"{payment.get('Method')}:{card}" if card else str(payment.get("Method"))
+def _shipping_choice(method: dict[str, Any]) -> model.Choice | None:
+    code, name = model.count(method.get("Code")), model.text(method.get("Method"))
+    if code is None or not name:
+        return None
+    return model.Choice(str(code), name, model.money(method.get("Rate")))
 
 
-def _payment_name(payment: dict[str, Any]) -> str:
+def _payment_choice(payment: dict[str, Any]) -> model.Choice | None:
+    method, name = model.count(payment.get("Method")), model.text(payment.get("Name"))
+    if method is None or not name:
+        return None
     card = model.text(payment.get("CreditCardLastFourDigits"))
-    return f"{payment.get('Name')} ending {card}" if card else str(payment.get("Name"))
+    code = f"{method}:{card}" if card else str(method)
+    label = f"{name} ending {card}" if card else name
+    return model.Choice(code, label, None)
 
 
 def _address(value: Any) -> str | None:
