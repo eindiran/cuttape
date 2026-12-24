@@ -14,9 +14,6 @@ language = "en"
 currency = "USD"
 redirect_uri = "https://localhost"  # the OAuth callback of your DigiKey app, for `cuttape login`
 
-[mcmaster]
-agents = true            # offer McMaster-Carr to agents; its terms want written consent
-
 [orders]
 allow = true             # let `cuttape order place` spend money; default: false
 max_total = 200          # refuse a larger order, in the order's currency
@@ -66,15 +63,6 @@ class DigiKeySettings:
 
 
 @dataclass(frozen=True)
-class McMasterSettings:
-    """
-    The `[mcmaster]` table.
-    """
-
-    agents: bool = False
-
-
-@dataclass(frozen=True)
 class OrderSettings:
     """
     The `[orders]` table. No order can be placed until the user sets `allow`.
@@ -84,7 +72,7 @@ class OrderSettings:
     max_total: float | None = None
 
 
-_TABLES = {"digikey": DigiKeySettings, "mcmaster": McMasterSettings, "orders": OrderSettings}
+_TABLES = {"digikey": DigiKeySettings, "orders": OrderSettings}
 
 
 @dataclass(frozen=True)
@@ -97,7 +85,6 @@ class Config:
     state_dir: Path
     digikey: DigiKeySettings = field(default_factory=DigiKeySettings)
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ, repr=False)
-    mcmaster: McMasterSettings = field(default_factory=McMasterSettings)
     orders: OrderSettings = field(default_factory=OrderSettings)
     # Asked by default, the preferred first.
     suppliers: tuple[str, ...] = ("digikey",)
@@ -155,11 +142,11 @@ class Config:
 
 def _checked(path: Path, table: str, key: str, value: Any) -> Any:
     """
-    A setting of the right type. `max_total` is a number, `agents` and `allow` are switches,
+    A setting of the right type. `max_total` is a number, `allow` is a switch,
     `redirect_uri` is an address, and the others go into HTTP headers.
     """
     name = f"{path}: {table}.{key}"
-    if key in {"agents", "allow"}:
+    if key == "allow":
         if not isinstance(value, bool):
             raise ConfigError(f"{name} must be true or false")
     elif key == "max_total":

@@ -1,9 +1,11 @@
 """
-MCP server for AI agents (`cuttape mcp`): lookups at all suppliers and downloads.
+MCP server for AI agents (`cuttape mcp`): what the commands do, apart from the login, which needs
+a person at a browser.
 
-It can neither fill carts nor order: its clients are made for reading only. The annotations
-of the tools are evaluated when `build` runs, since the suppliers on offer depend on the
-config, so this module does without `from __future__ import annotations`.
+The tools here only look up and download, with clients made for reading. Those that change an
+account or order are in `mcp_account`. The annotations of the tools are evaluated when `build`
+runs, since the suppliers on offer depend on the config, so this module does without
+`from __future__ import annotations`.
 """
 
 from collections.abc import Mapping, Sequence
@@ -16,18 +18,19 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, InputRequiredResult, Tool, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from cuttape import files, lookup, plan, suppliers
+from cuttape import files, lookup, mcp_account, plan, suppliers
 from cuttape.config import Config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.model import FileKind, RelatedKind
-from cuttape.suppliers import SUPPLIERS, Connect, mcmaster
+from cuttape.suppliers import SUPPLIERS, Connect
 from cuttape.transport import Effect
 
 # Some clients cut this at 2048 characters, with the suppliers filled in. What is about one tool
 # is in the description of that tool.
 _INSTRUCTIONS = """\
-Looks up electronic and mechanical parts at several suppliers and downloads their files. It
-cannot order anything.
+Looks up electronic and mechanical parts at several suppliers, downloads their files, fills carts
+and orders them. place_order spends the user's money: call it only after they said yes to what
+preview_order showed.
 
 {suppliers}
 
@@ -53,10 +56,6 @@ another supplier would save when that is much."""
 _BY_OFFER = "take a part from the supplier with the better offer."
 _OFF = "Turned off by the user. Propose nothing from there, and do not get its data in another way."
 _NO_KEYS = "Keys are missing."
-_NO_CONSENT = (
-    "The user has not allowed it for agents (`agents` under [mcmaster] in the config). Do not get "
-    "its data in another way."
-)
 _READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 _SAVE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
 
@@ -126,12 +125,10 @@ def _listed(value: object) -> list[Any]:
 def offered(config: Config) -> list[str]:
     """
     The suppliers agents may use, the preferred first: those that are set up, and the default
-    ones, whose errors say what is missing. McMaster-Carr's terms want its consent before data
-    is shared, so the user has to turn it on.
+    ones, whose errors say what is missing.
     """
     on = suppliers.enabled(config)
-    allowed = [n for n in on if n != mcmaster.NAME or config.mcmaster.agents]
-    return [n for n in allowed if n in config.suppliers or suppliers.ready(config, n)]
+    return [n for n in on if n in config.suppliers or suppliers.ready(config, n)]
 
 
 def _not_offered(config: Config, names: Sequence[str]) -> dict[str, str]:
@@ -139,17 +136,7 @@ def _not_offered(config: Config, names: Sequence[str]) -> dict[str, str]:
     Why agents cannot use each of the other suppliers.
     """
     on = suppliers.enabled(config)
-    reasons = {}
-    for name in SUPPLIERS:
-        if name in names:
-            continue
-        if name not in on:
-            reasons[name] = _OFF
-        elif not suppliers.ready(config, name):
-            reasons[name] = _NO_KEYS
-        else:
-            reasons[name] = _NO_CONSENT
-    return reasons
+    return {n: _NO_KEYS if n in on else _OFF for n in SUPPLIERS if n not in names}
 
 
 def _choice(config: Config, names: Sequence[str]) -> str:
@@ -407,4 +394,5 @@ def build(  # noqa: PLR0915 - one tool after the other
     ):
         if able:
             server.add_tool(tool, annotations=annotations)
+    mcp_account.add_tools(server, config, connect, names)
     return server

@@ -7,10 +7,6 @@ The account must be approved by McMaster-Carr, and it can read only the parts on
 subscription list, which has a limit McMaster-Carr does not publish. The API has no keyword
 search, gives no stock and takes no orders.
 
-The terms (https://www.mcmaster.com/termsandconditions/) ask for written consent before API
-data is shared with a third party. Agents get these lookups only once the user has set
-`agents` in the config for that reason.
-
 Credentials go beside DigiKey's: `mcmaster_username`, `mcmaster_password`,
 `mcmaster_certificate_password`, and `mcmaster_certificate.pem` with the client certificate and
 its key. `openssl pkcs12 -in FILE.pfx -out mcmaster_certificate.pem` converts a .pfx file.

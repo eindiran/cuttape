@@ -3,7 +3,7 @@ What outlives one run: the times of recent API calls and the access tokens.
 
 Every CLI run is its own process, so the limits can only be kept through a file. A call
 counts for 24 hours after it was made, since suppliers do not document when their
-day starts. No part data is stored.
+day starts. Lookup results are not cached.
 """
 
 from __future__ import annotations
