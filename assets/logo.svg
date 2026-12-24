@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 176" role="img">
+  <title>cuttape</title>
+  <desc>A piece of cut tape with a small part above and below a smiling face.</desc>
+  <path fill-rule="evenodd" d="M28 22 L40 8 L52 22 L64 8 L76 22 L88 8 L100 22 L112 8 L124 22 L136 8 L148 22 L148 154 L136 168 L124 154 L112 168 L100 154 L88 168 L76 154 L64 168 L52 154 L40 168 L28 154 Z M37.5 40 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z M37.5 72 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z M37.5 104 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z M37.5 136 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z M127.5 40 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z M127.5 72 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z M127.5 104 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z M127.5 136 a5.5 5.5 0 1 0 11.0 0 a5.5 5.5 0 1 0 -11.0 0 Z" fill="#F6CF85"/>
+  <circle cx="72.6" cy="81" r="4.95" fill="#5A3A12"/>
+  <circle cx="103.4" cy="81" r="4.95" fill="#5A3A12"/>
+  <path d="M79.2 94.2 Q88 103 96.8 94.2" fill="none" stroke="#5A3A12" stroke-width="3.3" stroke-linecap="round"/>
+  <circle cx="60.5" cy="94.2" r="6.05" fill="#F4A9A0"/>
+  <circle cx="115.5" cy="94.2" r="6.05" fill="#F4A9A0"/>
+  <rect x="66" y="27" width="44" height="28" rx="7" fill="#BD8232"/>
+  <rect x="72" y="33" width="32" height="16" rx="3" fill="#E6E9EE"/>
+  <rect x="80" y="33" width="16" height="16" fill="#8A5A24"/>
+  <rect x="66" y="121" width="44" height="28" rx="7" fill="#BD8232"/>
+  <rect x="72" y="127" width="32" height="16" rx="3" fill="#E6E9EE"/>
+  <rect x="80" y="127" width="16" height="16" fill="#8A5A24"/>
+</svg>
