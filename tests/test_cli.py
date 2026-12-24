@@ -21,12 +21,16 @@ from fakes import (
     DK_DETAILS_PATH,
     DK_KEYWORD_PATH,
     FakeWeb,
+    answer,
     dk_details,
     dk_error,
     dk_keyword,
     dk_offer,
     dk_product,
 )
+from test_mouser import found, product
+
+MOUSER = "/search/partnumber"
 
 Run = Callable[..., tuple[int, Any]]
 
@@ -51,31 +55,81 @@ def run(
     return call
 
 
+def test_the_config_says_who_is_asked(web: FakeWeb, run: Run, config: Config) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    web.on(MOUSER, found(product()))
+    code, document = run("part", "REG1117-33", "--json")
+    assert (code, document["status"]) == (0, "found")
+    assert [r["supplier"] for r in document["results"]] == ["digikey"]
+    both = dataclasses.replace(config, suppliers=("mouser", "digikey"))
+    _, document = run("part", "REG1117-33", "--json", using=both)
+    assert [r["supplier"] for r in document["results"]] == ["mouser", "digikey"]
+    _, document = run("part", "REG1117-33", "--from", "mouser", "--json")
+    (result,) = document["results"]
+    assert result["parts"][0]["offers"][0]["price_breaks"] == [[1, 0.56]]
+
+
 def test_no_match_suggests_a_search(web: FakeWeb, run: Run) -> None:
     web.on(DK_DETAILS_PATH, dk_error(404, "Not found"))
     web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
     code, document = run("part", "nothing", "--json")
     assert (code, document["status"]) == (1, "no_match")
     assert "Or search by keywords" in document["hint"]
+    assert "Not asked: mouser." in document["hint"]
+
+
+def test_all_means_all_that_are_set_up(web: FakeWeb, run: Run, config: Config) -> None:
+    (config.config_dir / "mouser_api_key").unlink()
+    web.on(DK_DETAILS_PATH, dk_details())
+    code, document = run("part", "REG1117-33", "--from", "all", "--json")
+    assert code == 0
+    assert [r["supplier"] for r in document["results"]] == ["digikey"]
+
+
+def test_all_asks_the_preferred_first_and_none_that_is_off(
+    web: FakeWeb, run: Run, config: Config
+) -> None:
+    web.on(MOUSER, found())
+    web.on(DK_DETAILS_PATH, dk_error(404, "Not found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
+    chosen = dataclasses.replace(config, suppliers=("mouser",))
+    _, document = run("part", "x-1", "--from", "all", "--json", using=chosen)
+    assert [r["supplier"] for r in document["results"]] == ["mouser", "digikey"]
+    chosen = dataclasses.replace(chosen, disabled=("digikey",))
+    _, document = run("part", "x-1", "--from", "all", "--json", using=chosen)
+    assert [r["supplier"] for r in document["results"]] == ["mouser"]
     assert "Not asked" not in document["hint"]
 
 
-def test_found(web: FakeWeb, run: Run) -> None:
-    web.on(DK_DETAILS_PATH, dk_details())
-    code, document = run("part", "REG1117-33", "--json")
-    assert (code, document["status"]) == (0, "found")
-    (result,) = document["results"]
-    assert (result["supplier"], result["error"]) == ("digikey", None)
-    assert result["parts"][0]["offers"][1]["price_breaks"] == [[1, 0.55], [10, 0.482]]
-
-
-def test_a_supplier_that_is_off_is_not_contacted(web: FakeWeb, run: Run, config: Config) -> None:
-    off = dataclasses.replace(config, disabled=("digikey",))
-    assert run("part", "x-1", "--from", "digikey", using=off)[0] == 2
+@pytest.mark.parametrize(
+    "command",
+    [
+        "part x-1 --from digikey,mouser",
+        "search x --from mouser",
+    ],
+)
+def test_a_supplier_that_is_off_is_not_contacted(
+    web: FakeWeb, run: Run, config: Config, command: str
+) -> None:
+    off = dataclasses.replace(config, suppliers=("mouser",), disabled=("mouser",))
+    assert run(*command.split(), using=off)[0] == 2
     # With none named, there is none to ask.
     assert run("part", "x-1", using=off)[0] == 2
+    only = dataclasses.replace(config, only=True)
+    assert run(*command.split(), using=only)[0] == 2
     assert web.requests == []
-    assert "digikey (DigiKey): turned off" in run("suppliers", using=off)[1]
+    assert "mouser (Mouser): turned off" in run("suppliers", using=only)[1]
+
+
+def test_one_failure_keeps_the_other_answers(web: FakeWeb, run: Run) -> None:
+    web.on(DK_DETAILS_PATH, answer({}, 500))
+    web.on(MOUSER, found(product()))
+    code, document = run("part", "REG1117-33", "--from", "digikey,mouser", "--json")
+    assert (code, document["status"]) == (4, "partial")
+    failed, answered = document["results"]
+    assert failed["error"]["code"] == "unavailable"
+    assert "parts" not in failed
+    assert answered["parts"]
 
 
 @pytest.mark.parametrize(
@@ -159,6 +213,12 @@ def test_text(web: FakeWeb, run: Run) -> None:
     assert "try again in 45 s" in out
 
 
+def test_text_has_the_notes_of_a_part(web: FakeWeb, run: Run) -> None:
+    web.on(MOUSER, found(product(RestrictionMessage="Not sold in your region.")))
+    _, out = run("part", "REG1117-33", "--from", "mouser")
+    assert "    note: Not sold in your region.\n" in out
+
+
 def test_text_of_a_part_with_nothing_stated(web: FakeWeb, run: Run) -> None:
     web.on(DK_KEYWORD_PATH, dk_keyword({}, total=1))
     code, out = run("search", "x")
@@ -196,23 +256,26 @@ def test_a_reader_that_stops_early_is_no_failure(tmp_path: Path) -> None:
 
 
 def test_suppliers(run: Run, config: Config) -> None:
-    (config.config_dir / "digikey_client_secret").unlink()
+    (config.config_dir / "mouser_api_key").unlink()
     code, document = run("suppliers", "--json")
     entries = {e["name"]: e for e in document["suppliers"]}
     assert code == 0
     assert entries["digikey"]["asked_by_default"]
-    assert not entries["digikey"]["ready"]
-    assert "needs digikey_client_secret" in run("suppliers")[1]
+    assert not entries["mouser"]["ready"]
+    assert "needs mouser_api_key" in run("suppliers")[1]
 
 
-def test_a_key_that_others_can_read_is_no_missing_key(run: Run, config: Config) -> None:
-    (config.config_dir / "digikey_client_id").chmod(0o644)
+def test_a_key_that_others_can_read_is_no_missing_key(
+    web: FakeWeb, run: Run, config: Config
+) -> None:
+    (config.config_dir / "mouser_api_key").chmod(0o644)
     out = run("suppliers")[1]
-    assert "digikey (DigiKey): not usable" in out
+    assert "mouser (Mouser): not usable" in out
     assert "problem: other users can access" in out
     # It is asked, so that the reason shows.
+    web.on(DK_DETAILS_PATH, dk_details())
     code, out = run("part", "REG1117-33", "--from", "all")
-    assert code == 3
+    assert code == 4
     assert "run chmod 600 on it" in out
 
 

@@ -13,6 +13,9 @@ from cuttape.transport import Request, Response
 
 CLIENT_ID = "test-client-id"
 CLIENT_SECRET = "test-client-secret/+"
+CREDENTIALS = {
+    "mouser_api_key": "test-search-key/+",
+}
 SECRETS = (CLIENT_ID, CLIENT_SECRET)
 
 TOKEN_PATH = "/v1/oauth2/token"

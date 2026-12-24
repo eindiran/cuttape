@@ -56,11 +56,14 @@ def test_every_request_this_program_can_make() -> None:
         for entry in SUPPLIERS.values()
         for e in sys.modules[entry.client.__module__].Api
     }
+    mouser = "https://api.mouser.com/api/v1"
     digikey = "https://api.digikey.com/products/v4/search"
     assert made == {
         ("read", "POST", "https://api.digikey.com/v1/oauth2/token"),
         ("read", "POST", f"{digikey}/keyword"),
         ("read", "GET", f"{digikey}/{{number}}/productdetails"),
+        ("read", "POST", f"{mouser}/search/keyword"),
+        ("read", "POST", f"{mouser}/search/partnumber"),
     }
 
 

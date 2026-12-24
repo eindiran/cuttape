@@ -4,9 +4,9 @@ Settings and credentials.
 Settings come from `~/.config/cuttape/config.toml`, every key of which is optional:
 
 ```toml
-suppliers = ["digikey"]             # asked when a command names none, the preferred first;
+suppliers = ["mouser", "digikey"]   # asked when a command names none, the preferred first;
                                     # default: DigiKey
-disabled = ["other"]                # not used at all, whatever keys it has
+disabled = ["mouser"]               # not used at all, whatever keys it has
 
 [digikey]
 site = "US"
@@ -14,7 +14,7 @@ language = "en"
 currency = "USD"
 ```
 
-`CUTTAPE_SUPPLIERS=digikey` in the environment replaces `suppliers` for one run, and turns
+`CUTTAPE_SUPPLIERS=digikey,mouser` in the environment replaces `suppliers` for one run, and turns
 all others off. `CUTTAPE_CONFIG_DIR` names another directory for the config and the credentials.
 Calls are still counted together with those of the usual one.
 
