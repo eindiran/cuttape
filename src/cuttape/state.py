@@ -101,33 +101,45 @@ class RateLimiter:
         self._sleep = sleep
 
     @contextlib.contextmanager
-    def _locked(self) -> Generator[dict[str, Any]]:
+    def _locked(self, bucket: str = "") -> Generator[dict[str, Any]]:
         """
-        The state, written back on leaving the block.
+        The state of one quota bucket, written back on leaving the block. The default bucket
+        sits at the top level of the JSON file; named buckets live under `buckets`.
         """
         with locked(self._path):
             state = read_private_json(self._path)
-            calls = state.get("calls")
+            if bucket:
+                buckets = state.get("buckets")
+                if not isinstance(buckets, dict):
+                    buckets = {}
+                    state["buckets"] = buckets
+                entry = buckets.get(bucket)
+                if not isinstance(entry, dict):
+                    entry = {}
+                    buckets[bucket] = entry
+            else:
+                entry = state
+            calls = entry.get("calls")
             now = self._now()
-            state["calls"] = [
+            entry["calls"] = [
                 t
                 for t in (calls if isinstance(calls, list) else [])
                 if isinstance(t, int | float) and now - _DAY_S < t <= now
             ]
-            if not isinstance(state.get("blocked_until"), int | float):
-                state["blocked_until"] = 0.0
-            yield state
+            if not isinstance(entry.get("blocked_until"), int | float):
+                entry["blocked_until"] = 0.0
+            yield entry
             write_private_json(self._path, state)
 
-    def acquire(self) -> None:
+    def acquire(self, bucket: str = "") -> None:
         """
-        Count one call, first sleeping up to `MAX_WAIT_S` when the minute is used up.
+        Count one call in `bucket`, first sleeping up to `MAX_WAIT_S` when the minute is used up.
 
         Raises `SupplierError` when the wait would be longer or the day is used up.
         """
         waited = 0.0
         while True:
-            wait = self._try_acquire()
+            wait = self._try_acquire(bucket)
             if wait is None:
                 return
             if waited + wait > MAX_WAIT_S:
@@ -137,11 +149,11 @@ class RateLimiter:
             self._sleep(wait)
             waited += wait
 
-    def _try_acquire(self) -> float | None:
+    def _try_acquire(self, bucket: str = "") -> float | None:
         """
-        Count a call and return None, or return the seconds until the minute has room.
+        Count a call in `bucket` and return None, or return the seconds until the minute has room.
         """
-        with self._locked() as state:
+        with self._locked(bucket) as state:
             now, calls = self._now(), state["calls"]
             if now < state["blocked_until"]:
                 raise SupplierError(
@@ -162,30 +174,52 @@ class RateLimiter:
             calls.append(now)
             return None
 
-    def left(self) -> tuple[int, int]:
+    def left(self, bucket: str = "") -> tuple[int, int]:
         """
-        How many calls are left now, and how many are allowed in 24 hours.
+        How many calls are left now in `bucket`, and how many are allowed in 24 hours.
         """
-        with self._locked() as state:
+        with self._locked(bucket) as state:
+            now = self._now()
             allowed = self._limits.per_day
-            if self._now() < state["blocked_until"]:
+            if now < state["blocked_until"]:
                 return 0, allowed
             if self._limits.stated:
-                told = state.get("told")
-                known = isinstance(told, list) and len(told) == 2  # noqa: PLR2004 - a pair
-                return (told[0], told[1]) if known else (allowed, allowed)
+                return _told(state, now) or (allowed, allowed)
             return max(0, allowed - len(state["calls"])), allowed
 
-    def told(self, left: int, allowed: int) -> None:
+    def told(self, left: int, allowed: int, bucket: str = "") -> None:
         """
-        Keep what the supplier said about the calls left and those allowed.
+        Keep what the supplier said about the calls left and those allowed in `bucket`.
         """
-        with self._locked() as state:
-            state["told"] = [left, allowed]
+        with self._locked(bucket) as state:
+            state["told"] = {"left": left, "allowed": allowed, "at": self._now()}
 
-    def block(self, seconds: float) -> None:
+    def block(self, seconds: float, bucket: str = "") -> None:
         """
-        Refuse calls for `seconds`, after the supplier said the daily quota is used up.
+        Refuse calls to `bucket` for `seconds`, after the supplier said the daily quota is used up.
         """
-        with self._locked() as state:
+        with self._locked(bucket) as state:
             state["blocked_until"] = self._now() + seconds
+
+
+def _told(state: dict[str, Any], now: float) -> tuple[int, int] | None:
+    """
+    A fresh server-reported `(left, allowed)` pair, or None if missing, older than 24 hours,
+    or recorded before a quota block that has since expired.
+    """
+    told = state.get("told")
+    if not isinstance(told, dict):
+        return None
+    left, allowed, at = told.get("left"), told.get("allowed"), told.get("at")
+    if (
+        isinstance(left, bool)
+        or isinstance(allowed, bool)
+        or isinstance(at, bool)
+        or not isinstance(left, int)
+        or not isinstance(allowed, int)
+        or not isinstance(at, int | float)
+    ):
+        return None
+    if not (now - _DAY_S < at <= now) or at < state["blocked_until"]:
+        return None
+    return left, allowed

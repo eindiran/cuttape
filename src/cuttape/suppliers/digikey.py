@@ -66,17 +66,43 @@ class Api(Endpoint):
     )
     MEDIA = ("GET", "https://api.digikey.com/products/v4/search/{number}/media", Effect.READ)
 
-    LIST_NEW = ("POST", "https://api.digikey.com/mylists/v1/lists", Effect.ACCOUNT)
-    LIST_ADD = ("POST", "https://api.digikey.com/mylists/v1/lists/{number}/parts", Effect.ACCOUNT)
-    LIST = ("GET", "https://api.digikey.com/mylists/v1/lists/{number}/parts", Effect.READ)
-    BARCODE = ("GET", "https://api.digikey.com/Barcoding/v3/ProductBarcodes/{number}", Effect.READ)
+    LIST_NEW = ("POST", "https://api.digikey.com/mylists/v1/lists", Effect.ACCOUNT, "mylists")
+    LIST_ADD = (
+        "POST",
+        "https://api.digikey.com/mylists/v1/lists/{number}/parts",
+        Effect.ACCOUNT,
+        "mylists",
+    )
+    LIST = (
+        "GET",
+        "https://api.digikey.com/mylists/v1/lists/{number}/parts",
+        Effect.READ,
+        "mylists",
+    )
+    BARCODE = (
+        "GET",
+        "https://api.digikey.com/Barcoding/v3/ProductBarcodes/{number}",
+        Effect.READ,
+        "barcoding",
+    )
     BARCODE_2D = (
         "GET",
         "https://api.digikey.com/Barcoding/v3/Product2DBarcodes/{number}",
         Effect.READ,
+        "barcoding",
     )
-    ORDER = ("GET", "https://api.digikey.com/orderstatus/v4/salesorder/{number}", Effect.READ)
-    ORDERS = ("GET", "https://api.digikey.com/orderstatus/v4/orders", Effect.READ)
+    ORDER = (
+        "GET",
+        "https://api.digikey.com/orderstatus/v4/salesorder/{number}",
+        Effect.READ,
+        "orderstatus",
+    )
+    ORDERS = (
+        "GET",
+        "https://api.digikey.com/orderstatus/v4/orders",
+        Effect.READ,
+        "orderstatus",
+    )
 
 
 # What an app has to be subscribed to for a request, besides product information.
