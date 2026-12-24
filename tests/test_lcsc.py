@@ -118,6 +118,11 @@ def test_the_currency_is_the_one_of_the_answer(web: FakeWeb, lcsc: Lcsc) -> None
     euros = {**PRODUCT, "productPrice": {**PRODUCT["productPrice"], "currency": "EUR"}}
     web.on(DETAILS, ok(euros))
     assert lcsc.part("C5353278").currency == "EUR"
+    unpriced = {**PRODUCT, "lcscProductNumber": "C2", "productPrice": {"quantityAvailable": 0}}
+    web.on(KEYWORD, ok({"productCount": 2, "products": [unpriced, PRODUCT]}))
+    assert lcsc.search("TVS", 5, in_stock=False).currency == "USD"
+    web.on(KEYWORD, ok({"productCount": 2, "products": [euros, PRODUCT]}))
+    assert lcsc.search("TVS", 5, in_stock=False).currency is None
 
 
 def test_a_cart_has_at_most_fifty_lines(web: FakeWeb, lcsc: Lcsc) -> None:

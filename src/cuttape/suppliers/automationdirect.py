@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import Client, numbered, texts
+from cuttape.suppliers.base import Client, numbered, one_currency, texts
 from cuttape.transport import Effect, Endpoint
 
 if TYPE_CHECKING:
@@ -105,12 +105,11 @@ class AutomationDirect(Client):
         return self._matches(*numbered([product], number, _numbers))
 
     def _matches(self, products: list[dict[str, Any]], notes: list[str]) -> model.Matches:
-        currencies = [model.text(_price(p).get("currency")) for p in products]
         return model.Matches(
             total_matches=len(products),
             retrieved_at=model.timestamp(self._now()),
             may_be_stale_hours=None,
-            currency=currencies[0] if currencies else None,
+            currency=one_currency(_price(p).get("currency") for p in products),
             notes=notes,
             parts=[_part(p) for p in products],
         )

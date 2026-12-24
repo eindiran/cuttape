@@ -22,7 +22,15 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import Client, linked_files, numbered, one_part, part_files, texts
+from cuttape.suppliers.base import (
+    Client,
+    linked_files,
+    numbered,
+    one_currency,
+    one_part,
+    part_files,
+    texts,
+)
 from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
@@ -280,14 +288,14 @@ class Lcsc(Client):
         self, products: list[dict[str, Any]], total: int | None, notes: list[str]
     ) -> model.Matches:
         # The currency asked for is documented as ignored in some answers.
-        currencies = {
-            model.text(model.mapping(p.get("productPrice")).get("currency")) for p in products
-        }
+        currency = one_currency(
+            model.mapping(p.get("productPrice")).get("currency") for p in products
+        )
         return model.Matches(
             total_matches=total,
             retrieved_at=model.timestamp(self._now()),
             may_be_stale_hours=None,
-            currency=currencies.pop() if len(currencies) == 1 else None,
+            currency=currency,
             notes=notes,
             parts=[_part(p) for p in products],
         )
