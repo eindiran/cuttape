@@ -1,10 +1,10 @@
 """
-Mouser's Search API, version 1.
+Mouser's Search, Cart and Order APIs, version 1.
 
 https://api.mouser.com/api/docs/ui/index
 
-It takes the key `mouser_api_key`. Mouser has another key for its cart and order APIs, which
-is refused here.
+Search takes the key `mouser_api_key`. Carts, orders and the order history take another one,
+`mouser_order_key`. A search key is refused there, and the other way around.
 """
 
 from __future__ import annotations
@@ -38,6 +38,13 @@ class Api(Endpoint):
 
     KEYWORD = ("POST", f"{_BASE}/search/keyword", Effect.READ)
     PART = ("POST", f"{_BASE}/search/partnumber", Effect.READ)
+    CART = ("GET", f"{_BASE}/cart", Effect.READ)
+    CART_INSERT = ("POST", f"{_BASE}/cart/items/insert", Effect.ACCOUNT)
+    ORDER_OPTIONS = ("POST", f"{_BASE}/order/options/query", Effect.READ)
+    # One address: `SubmitOrder` in the body tells a summary from an order.
+    ORDER_SUMMARY = ("POST", f"{_BASE}/order", Effect.READ)
+    ORDER_SUBMIT = ("POST", f"{_BASE}/order", Effect.ORDER)
+    ORDER_HISTORY = ("GET", f"{_BASE}/orderhistory/webOrderNumber", Effect.READ)
 
 
 # https://www.mouser.com/en/api-search/
@@ -57,6 +64,12 @@ _PLAIN = {
     # From the hyphen to the horizontal bar.
     **{chr(code): "-" for code in range(0x2010, 0x2016)},
 }
+_CART_URL = "https://www.mouser.com/cart/"
+# Reported by the author of another client: https://github.com/eljefedelrodeodeljefe/mouser-mcp
+_UNPAID_NOTE = (
+    "Check on Mouser's website that the order was paid. Orders made through the API have been "
+    "reported to stay unpaid without an error."
+)
 
 
 def classify(response: Response, retry_after_s: float | None) -> SupplierError | None:
@@ -89,6 +102,40 @@ def classify(response: Response, retry_after_s: float | None) -> SupplierError |
     return SupplierError(code, message, retry_after_s)
 
 
+def classify_submitted(response: Response, retry_after_s: float | None) -> SupplierError | None:
+    """
+    The failure the answer to a submitted order reports.
+
+    With an order number it was placed, whatever else is said. Without one, only a refused
+    key or a used up limit proves that it was not: such an answer has no order in it.
+    """
+    order = model.mapping(response.json()).get("Order")
+    if _order_id(model.mapping(order)):
+        return None
+    failure = classify(response, retry_after_s)
+    refusals = {Code.AUTH, Code.FORBIDDEN, Code.RATE_LIMITED, Code.DAILY_QUOTA}
+    if failure is None or (order is None and failure.code in refusals):
+        return failure
+    return SupplierError(Code.UNAVAILABLE, failure.message)
+
+
+def classify_cart(response: Response, retry_after_s: float | None) -> SupplierError | None:
+    """
+    The failure the answer to a cart change reports. With a cart key there is a cart, and the
+    errors are about its lines.
+    """
+    if model.text(model.mapping(response.json()).get("CartKey")):
+        return None
+    return classify(response, retry_after_s)
+
+
+_CLASSIFY = {
+    Api.CART: classify_cart,
+    Api.CART_INSERT: classify_cart,
+    Api.ORDER_SUBMIT: classify_submitted,
+}
+
+
 def _plain(query: str) -> str:
     """
     `query` in ASCII. Raises `SupplierError` for a character without a plain spelling.
@@ -99,6 +146,14 @@ def _plain(query: str) -> str:
             Code.INVALID_QUERY, f'Mouser does not take the character "{odd}": leave it out'
         )
     return plain
+
+
+def _order_id(order: dict[str, Any]) -> str | None:
+    """
+    The number of a placed order. A summary has none, or 0.
+    """
+    number = str(order.get("OrderID") or "").strip()
+    return number if number.strip("0") else None
 
 
 def _said(errors: Any) -> list[str]:
@@ -118,7 +173,7 @@ def _said(errors: Any) -> list[str]:
 
 class Mouser:
     """
-    Looks parts up at Mouser. Safe to use from several threads.
+    Looks parts up at Mouser, fills carts and orders them. Safe to use from several threads.
     """
 
     name = NAME
@@ -177,6 +232,122 @@ class Mouser:
         """
         return fetch_public(file.url or "")
 
+    def create_cart(self, lines: Sequence[tuple[str, int]]) -> model.Cart:
+        """
+        A new cart with these Mouser part numbers and quantities.
+        """
+        items = [{"MouserPartNumber": number, "Quantity": quantity} for number, quantity in lines]
+        answer = self._order_call(Api.CART_INSERT, body={"CartItems": items})
+        return _cart(answer)
+
+    def cart(self, cart_id: str) -> model.Cart:
+        """
+        A cart as it is now.
+        """
+        return _cart(self._order_call(Api.CART, query={"cartKey": cart_id}))
+
+    def order_choices(self, cart_id: str) -> tuple[list[model.Choice], list[model.Choice]]:
+        """
+        The shipping methods and the payment methods for a cart.
+        """
+        answer = self._order_call(Api.ORDER_OPTIONS, body={"OrderInitialize": {"CartKey": cart_id}})
+        options = _checked(answer.get("OrderInitialize"))
+        shipping = [
+            model.Choice(str(m.get("Code")), str(m.get("Method")), model.money(m.get("Rate")))
+            for m in model.mappings(model.mapping(options.get("Shipping")).get("Methods"))
+        ]
+        payment = [
+            model.Choice(_payment_code(p), _payment_name(p), None)
+            for p in model.mappings(model.mapping(options.get("Payment")).get("PaymentTypes"))
+        ]
+        return shipping, payment
+
+    def preview_order(self, cart_id: str, shipping: str, payment: str) -> model.OrderPreview:
+        """
+        What the order would be, without ordering.
+        """
+        currency = self.cart(cart_id).currency
+        if not currency:
+            raise SupplierError(Code.BAD_RESPONSE, "Mouser did not state the cart's currency")
+        order = _checked(self._order(Api.ORDER_SUMMARY, cart_id, shipping, payment, currency))
+        method = model.mapping(order.get("ShippingMethod"))
+        return model.OrderPreview(
+            cart_id=cart_id,
+            currency=model.text(order.get("CurrencyCode")),
+            lines=_lines(order.get("OrderLines")),
+            merchandise_total=model.money(order.get("MerchandiseTotal")),
+            shipping_cost=model.money(method.get("PrimaryShippingRate")),
+            tax=model.money(order.get("TaxAmount")),
+            fees=model.money(order.get("additionalFeesTotal")),
+            total=model.money(order.get("OrderTotal")),
+            ship_to=_address(order.get("ShippingAddress")),
+            shipping=model.text(method.get("PrimaryMethod")),
+            payment=model.text(model.mapping(order.get("PaymentMethod")).get("Name")),
+        )
+
+    def place_order(
+        self, cart_id: str, shipping: str, payment: str, currency: str
+    ) -> model.OrderState:
+        """
+        Order the cart in the currency of its preview. This spends money and cannot be taken
+        back here.
+        """
+        order = model.mapping(self._order(Api.ORDER_SUBMIT, cart_id, shipping, payment, currency))
+        # With a number it was placed, whatever else the answer says.
+        order_id = _order_id(order)
+        if not order_id:
+            said = "; ".join(_all_errors(order)) or "Mouser's answer has no order number"
+            raise SupplierError(
+                Code.UNCERTAIN,
+                f"{said}. Look at the order history on its website before trying again",
+            )
+        return model.OrderState(
+            order_id=order_id,
+            status="Submitted",
+            currency=model.text(order.get("CurrencyCode")),
+            total=model.money(order.get("OrderTotal")),
+            lines=_lines(order.get("OrderLines")),
+            notes=[*(f"Mouser says: {error}" for error in _all_errors(order)), _UNPAID_NOTE],
+        )
+
+    def order(self, order_id: str) -> model.OrderState:
+        """
+        An order by its web order number.
+        """
+        if not order_id.isdecimal():
+            raise SupplierError(Code.INVALID_QUERY, "a Mouser web order number has only digits")
+        answer = self._order_call(Api.ORDER_HISTORY, query={"webOrderNumber": order_id})
+        if not answer.get("WebOrderId") and not model.text(answer.get("OrderStatusName")):
+            raise SupplierError(Code.NOT_FOUND, f"Mouser has no web order {order_id}")
+        summary = model.mapping(answer.get("SummaryDetail"))
+        return model.OrderState(
+            order_id=order_id,
+            status=model.text(answer.get("OrderStatusName")),
+            currency=model.text(answer.get("CurrencyCode")),
+            total=_shown_price(summary.get("OrderTotal")),
+            lines=[_history_line(line) for line in model.mappings(answer.get("OrderLines"))],
+        )
+
+    def _order(
+        self, endpoint: Api, cart_id: str, shipping: str, payment: str, currency: str
+    ) -> Any:
+        method, _, card = payment.partition(":")
+        if not shipping.isdecimal() or not method.isdecimal():
+            raise SupplierError(
+                Code.INVALID_QUERY, "shipping and payment are codes from the list of choices"
+            )
+        paid = {"Method": int(method), **({"CreditCardLastFourDigits": card} if card else {})}
+        body = {
+            "Order": {
+                "CartKey": cart_id,
+                "PrimaryShipping": {"Code": int(shipping)},
+                "Payment": paid,
+                "CurrencyCode": currency,
+                "SubmitOrder": endpoint is Api.ORDER_SUBMIT,
+            }
+        }
+        return self._order_call(endpoint, body=body).get("Order")
+
     def _numbered(self, number: str) -> tuple[list[dict[str, Any]], list[str]]:
         number = _plain(number)
         # The endpoint reads "|" as a separator between several part numbers.
@@ -200,13 +371,22 @@ class Mouser:
         products = model.mappings(results["Parts"])
         return products, model.count(results.get("NumberOfResult")) or len(products)
 
+    def _order_call(
+        self,
+        endpoint: Api,
+        *,
+        query: dict[str, str] | None = None,
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self._keyed("mouser_order_key", endpoint, query or {}, body)
+
     def _keyed(
         self, credential: str, endpoint: Api, query: dict[str, str], body: dict[str, Any] | None
     ) -> dict[str, Any]:
         key = self._config.credential(credential)
         return self._transport.call(
             endpoint,
-            classify,
+            _CLASSIFY.get(endpoint, classify),
             secrets=(key,),
             query={"apiKey": key, **query},
             headers={"Content-Type": "application/json"} if body is not None else {},
@@ -230,6 +410,35 @@ class Mouser:
             notes=notes,
             parts=[_part(p) for p in products],
         )
+
+
+def _checked(value: Any) -> dict[str, Any]:
+    """
+    An object of the order API, whose errors are inside it with a good HTTP status.
+    """
+    document = model.mapping(value)
+    if not document:
+        raise SupplierError(Code.BAD_RESPONSE, "Mouser's answer has no order data")
+    if errors := _all_errors(document):
+        raise SupplierError(Code.REJECTED, "; ".join(errors))
+    return document
+
+
+def _all_errors(document: dict[str, Any]) -> list[str]:
+    """
+    The errors of an order or its options, and those of the address and the methods in it.
+    """
+    found = _said(document.get("Errors"))
+    for name in (
+        "ShippingAddress",
+        "BillingAddress",
+        "Shipping",
+        "ShippingMethod",
+        "PaymentMethod",
+    ):
+        error = model.mapping(model.mapping(document.get(name)).get("Error"))
+        found += [f"{name}: {said}" for said in _said(error.get("Errors"))]
+    return found
 
 
 def _numbers(product: dict[str, Any]) -> list[str]:
@@ -323,3 +532,70 @@ def _part(product: dict[str, Any]) -> model.Part:
         ],
         notes=_notes(product),
     )
+
+
+def _lines(value: Any) -> list[model.CartLine]:
+    return [
+        model.CartLine(
+            supplier_part_number=model.text(line.get("MouserPartNumber")),
+            description=model.text(line.get("Description")),
+            quantity=model.count(line.get("Quantity")),
+            unit_price=model.price(line.get("UnitPrice")),
+            total=model.money(line.get("ExtendedPrice")),
+            problem="; ".join(_said(line.get("Errors"))) or None,
+            notes=_line_notes(line),
+        )
+        for line in model.mappings(value)
+    ]
+
+
+def _line_notes(line: dict[str, Any]) -> list[str]:
+    messages = line.get("InfoMessages")
+    notes = texts(messages) if isinstance(messages, list) else []
+    stock, quantity = model.count(line.get("MouserATS")), model.count(line.get("Quantity"))
+    if stock is not None and quantity is not None and quantity > stock:
+        notes.append(f"Mouser has only {stock} to ship now")
+    return notes
+
+
+def _history_line(line: dict[str, Any]) -> model.CartLine:
+    product = model.mapping(line.get("ProductInfo"))
+    return model.CartLine(
+        supplier_part_number=model.text(product.get("MouserPartNumber")),
+        description=model.text(product.get("PartDescription")),
+        quantity=model.count(line.get("Quantity")),
+        unit_price=model.price(line.get("UnitPrice")),
+        total=model.money(line.get("ExtPrice")),
+        problem=None,
+    )
+
+
+def _cart(answer: dict[str, Any]) -> model.Cart:
+    cart_id = model.text(answer.get("CartKey"))
+    if not cart_id:
+        raise SupplierError(Code.BAD_RESPONSE, "Mouser's answer has no cart key")
+    return model.Cart(
+        cart_id=cart_id,
+        currency=model.text(answer.get("CurrencyCode")),
+        total=model.money(answer.get("MerchandiseTotal")),
+        lines=_lines(answer.get("CartItems")),
+        url=_CART_URL,
+        notes=[f"Mouser says: {error}" for error in _said(answer.get("Errors"))],
+    )
+
+
+def _payment_code(payment: dict[str, Any]) -> str:
+    card = model.text(payment.get("CreditCardLastFourDigits"))
+    return f"{payment.get('Method')}:{card}" if card else str(payment.get("Method"))
+
+
+def _payment_name(payment: dict[str, Any]) -> str:
+    card = model.text(payment.get("CreditCardLastFourDigits"))
+    return f"{payment.get('Name')} ending {card}" if card else str(payment.get("Name"))
+
+
+def _address(value: Any) -> str | None:
+    address = model.mapping(value)
+    keys = ("FirstName", "LastName", "Company", "AddressOne", "AddressTwo", "City")
+    keys += ("StateOrProvince", "PostalCode", "CountryCode")
+    return ", ".join(texts(address.get(k) for k in keys)) or None

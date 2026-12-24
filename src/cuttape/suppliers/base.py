@@ -122,6 +122,34 @@ class HasCart(Protocol):
 
 
 @runtime_checkable
+class TakesOrders(Protocol):
+    """
+    Can order a cart through its API.
+    """
+
+    def order_choices(self, cart_id: str) -> tuple[list[model.Choice], list[model.Choice]]:
+        """
+        The shipping methods and the payment methods for a cart.
+        """
+        ...
+
+    def preview_order(self, cart_id: str, shipping: str, payment: str) -> model.OrderPreview:
+        """
+        What the order would be, without ordering.
+        """
+        ...
+
+    def place_order(
+        self, cart_id: str, shipping: str, payment: str, currency: str
+    ) -> model.OrderState:
+        """
+        Order the cart in the currency of its preview. This spends money and cannot be taken
+        back here.
+        """
+        ...
+
+
+@runtime_checkable
 class ShowsOrders(Protocol):
     """
     Can say how an order is doing.

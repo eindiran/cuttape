@@ -27,6 +27,7 @@ FEATURES: dict[str, type] = {
     "related": base.HasRelated,
     "subscriptions": base.HasSubscriptions,
     "cart": base.HasCart,
+    "orders": base.TakesOrders,
     "order status": base.ShowsOrders,
     "order list": base.ListsOrders,
     "barcodes": base.ReadsBarcodes,
@@ -43,6 +44,8 @@ class Entry:
     client: Any
     limits: Limits
     lookup_credentials: tuple[str, ...]
+    # Further ones, for carts and orders.
+    more_credentials: tuple[str, ...] = ()
     # Why its answers cannot be added up to an order of loose parts, if they cannot.
     not_planned: str = ""
 
@@ -51,7 +54,7 @@ SUPPLIERS: dict[str, Entry] = {
     digikey.NAME: Entry(
         digikey.DigiKey, digikey.LIMITS, ("digikey_client_id", "digikey_client_secret")
     ),
-    mouser.NAME: Entry(mouser.Mouser, mouser.LIMITS, ("mouser_api_key",)),
+    mouser.NAME: Entry(mouser.Mouser, mouser.LIMITS, ("mouser_api_key",), ("mouser_order_key",)),
     lcsc.NAME: Entry(lcsc.Lcsc, lcsc.LIMITS, ("lcsc_api_key", "lcsc_api_secret")),
     mcmaster.NAME: Entry(
         mcmaster.McMaster,
@@ -175,6 +178,7 @@ def overview(config: Config) -> list[dict[str, Any]]:
     for name in dict.fromkeys([*on, *SUPPLIERS]):
         entry = SUPPLIERS[name]
         missing, problems = _state(config, entry.lookup_credentials)
+        missing_more, problems_more = _state(config, entry.more_credentials)
         entries.append(
             {
                 "name": name,
@@ -183,7 +187,8 @@ def overview(config: Config) -> list[dict[str, Any]]:
                 "asked_by_default": name in on and name in config.suppliers,
                 "ready": not missing and not problems,
                 "missing_credentials": missing,
-                "problems": problems,
+                "missing_for_orders": missing_more,
+                "problems": [*problems, *problems_more],
                 "features": [f for f, kind in FEATURES.items() if issubclass(entry.client, kind)],
             }
         )

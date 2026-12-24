@@ -3,7 +3,7 @@ The only module that opens connections.
 
 A supplier's API is called through an `Endpoint`, which fixes the method and the address, and
 says what the call can do: `Effect`. A `Transport` is made for certain effects and refuses the
-others, so a client made for lookups cannot change an account.
+others, so a client made for lookups cannot change a cart or place an order.
 
 Files that suppliers host elsewhere, such as datasheets, are fetched with `fetch_public`,
 which sends no credentials and refuses addresses in private networks.
@@ -63,6 +63,8 @@ class Effect(StrEnum):
     READ = "read"
     # A cart or a subscription list. Costs nothing and can be undone.
     ACCOUNT = "account"
+    # Spends money.
+    ORDER = "order"
 
 
 class Endpoint(Enum):

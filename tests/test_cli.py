@@ -6,6 +6,7 @@ import dataclasses
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 
 from cuttape import cli
-from cuttape.config import Config
+from cuttape.config import Config, OrderSettings
 from cuttape.errors import ConfigError
 from cuttape.suppliers import Connect, digikey
 from cuttape.transport import Response
@@ -35,6 +36,7 @@ from test_automationdirect import FILLER
 from test_digikey_account import LABEL, list_part, sales_order, user_token
 from test_mcmaster import login
 from test_mouser import found, product
+from test_orders import CART, order
 
 MOUSER = "/search/partnumber"
 
@@ -129,17 +131,19 @@ def test_all_asks_the_preferred_first_and_none_that_is_off(
     "command",
     [
         "part x-1 --from digikey,mouser",
-        "search x --from mouser",
+        "cart new A=1 --from mouser",
+        "order place C --from mouser --shipping 1 --payment 1 --confirm 0",
     ],
 )
 def test_a_supplier_that_is_off_is_not_contacted(
     web: FakeWeb, run: Run, config: Config, command: str
 ) -> None:
-    off = dataclasses.replace(config, suppliers=("mouser",), disabled=("mouser",))
+    allow = OrderSettings(allow=True)
+    off = dataclasses.replace(config, orders=allow, suppliers=("mouser",), disabled=("mouser",))
     assert run(*command.split(), using=off)[0] == 2
     # With none named, there is none to ask.
     assert run("part", "x-1", using=off)[0] == 2
-    only = dataclasses.replace(config, only=True)
+    only = dataclasses.replace(config, orders=allow, only=True)
     assert run(*command.split(), using=only)[0] == 2
     assert web.requests == []
     assert "mouser (Mouser): turned off" in run("suppliers", using=only)[1]
@@ -369,6 +373,39 @@ def test_files_and_download(
     assert (code, document["error"]["code"]) == (3, "not_found")
 
 
+def test_cart(web: FakeWeb, run: Run) -> None:
+    line = {"MouserPartNumber": "511-A", "Quantity": 10, "UnitPrice": 0.5, "ExtendedPrice": 5.0}
+    cart = {"CartKey": "key-1", "CurrencyCode": "USD", "MerchandiseTotal": 5.0}
+    web.on("/cart/items/insert", answer({**cart, "CartItems": [line]}))
+    code, out = run("cart", "new", "511-A=10", "--from", "mouser")
+    assert code == 0
+    assert "cart key-1, total 5.00 USD" in out
+    assert "10 x 511-A at 0.5 = 5.00 USD" in out
+    assert "next: cuttape order choices key-1 --from mouser" in out
+    refused = {**line, "Errors": [{"Message": "Not available"}]}
+    web.on("/api/v1/cart", answer({**cart, "CartItems": [refused]}))
+    code, out = run("cart", "show", "key-1", "--from", "mouser")
+    assert code == 4
+    assert "problem: Not available" in out
+
+
+def test_order_from_preview_to_place(web: FakeWeb, run: Run, config: Config) -> None:
+    using = dataclasses.replace(config, orders=OrderSettings(allow=True))
+    web.on("/api/v1/cart", answer(CART))
+    web.on("/api/v1/order", order(), order(), order(OrderID="777"))
+    argv = ["order", "preview", "key-1", "--from", "mouser", "--shipping", "3", "--payment", "5:1"]
+    code, out = run(*argv, using=using)
+    assert code == 0
+    assert "Nothing has been ordered" in out
+    assert "TOTAL: 13.39 USD" in out
+    assert "Once the user has approved" in out
+    command = shlex.split(out.splitlines()[-1])
+    assert command[:3] == ["cuttape", "order", "place"]
+    code, out = run(*command[1:], using=using)
+    assert code == 0
+    assert "order 777: Submitted, total 13.39 USD" in out
+
+
 def test_ascii_output_does_not_fail(tmp_path: Path) -> None:
     code = "from cuttape import cli; cli.run = lambda _: print('10 kOhm \u00b11%') or 0; cli.main()"
     done = subprocess.run(
@@ -398,12 +435,14 @@ def test_a_reader_that_stops_early_is_no_failure(tmp_path: Path) -> None:
     assert (done.returncode, done.stderr) == (0, "")
 
 
-def test_suppliers(run: Run) -> None:
+def test_suppliers(run: Run, config: Config) -> None:
+    (config.config_dir / "mouser_order_key").unlink()
     code, document = run("suppliers", "--json")
     entries = {e["name"]: e for e in document["suppliers"]}
     assert code == 0
     assert entries["digikey"]["asked_by_default"]
     assert entries["mouser"]["ready"]
+    assert entries["mouser"]["missing_for_orders"] == ["mouser_order_key"]
     assert entries["automationdirect"]["features"] == ["part"]
     assert "needs mcmaster_certificate_password, mcmaster_certificate.pem" in run("suppliers")[1]
 
@@ -422,6 +461,20 @@ def test_a_key_that_others_can_read_is_no_missing_key(
     code, out = run("part", "REG1117-33", "--from", "all")
     assert code == 4
     assert "run chmod 600 on it" in out
+
+
+def test_order_choices_and_status(web: FakeWeb, run: Run) -> None:
+    options = {"Shipping": {"Methods": [{"Method": "Ground", "Rate": 7.99, "Code": 3}]}}
+    web.on("/order/options/query", answer({"OrderInitialize": options}))
+    code, out = run("order", "choices", "key-1", "--from", "mouser")
+    assert code == 0
+    assert "3  Ground  7.99" in out
+    document = run("order", "choices", "key-1", "--from", "mouser", "--json")[1]
+    assert document["shipping"] == [{"code": "3", "name": "Ground", "cost": 7.99}]
+    web.on("/orderhistory/webOrderNumber", answer({"WebOrderId": 5, "OrderStatusName": "Shipped"}))
+    code, out = run("order", "status", "5", "--from", "mouser")
+    assert code == 0
+    assert "order 5: Shipped" in out
 
 
 def test_login(web: FakeWeb, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -504,6 +557,7 @@ def test_subscribe(web: FakeWeb, run: Run) -> None:
         ["part", "x", "--from", "amazon"],
         ["cart", "new", "A=1"],
         ["cart", "new", "A=1", "--from", "automationdirect"],
+        ["order", "place", "key-1", "--from", "mouser", "--shipping", "3", "--payment", "5"],
     ],
 )
 def test_bad_command_line(argv: list[str]) -> None:

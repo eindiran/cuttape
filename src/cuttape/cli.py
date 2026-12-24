@@ -12,6 +12,7 @@ import io
 import json
 import os
 import secrets
+import shlex
 import sys
 import webbrowser
 from importlib.metadata import version
@@ -193,8 +194,49 @@ def _cart(client: Any, cart: Any) -> dict[str, Any]:
         "status": str(Status.PARTIAL) if refused else _OK,
         "supplier": client.name,
         "cart": dataclasses.asdict(cart),
-        "next": "Check the cart out on the supplier's website.",
+        "next": f"cuttape order choices {shlex.quote(cart.cart_id)} --from {client.name}"
+        if client.name in suppliers.having("orders")
+        else "Check the cart out on the supplier's website.",
     }
+
+
+def _order_choices(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect), "orders")
+    shipping, payment = client.order_choices(args.cart_id)
+    return {
+        "status": _OK,
+        "supplier": client.name,
+        "shipping": [dataclasses.asdict(choice) for choice in shipping],
+        "payment": [dataclasses.asdict(choice) for choice in payment],
+    }
+
+
+def _order_preview(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = _one(args, config, connect)
+    shown, code = orders.preview(client, args.cart_id, args.shipping, args.payment)
+    command = ["cuttape", "order", "place", args.cart_id, "--from", client.name]
+    command += ["--shipping", args.shipping, "--payment", args.payment, "--confirm", code]
+    return {
+        "status": _OK,
+        "supplier": client.name,
+        "order": dataclasses.asdict(shown),
+        "confirm": code,
+        "next": "Show this order to the user. Run place_command only after they approved it.",
+        "place_command": shlex.join(command),
+    }
+
+
+def _order_place(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = _one(args, config, connect, Effect.ORDER)
+    placed = orders.place(
+        config,
+        client,
+        args.cart_id,
+        shipping=args.shipping,
+        payment=args.payment,
+        confirm=args.confirm,
+    )
+    return {"status": _OK, "supplier": client.name, "order": dataclasses.asdict(placed)}
 
 
 def _order_status(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
@@ -455,8 +497,46 @@ def _add_orders(commands: Any, add: Callable[..., Any], single: Callable[..., An
     )
     add(under, "show", "show a cart", _cart_show, render.cart, has_cart, cart_id)
 
-    order = commands.add_parser("order", help="list and follow orders")
+    methods = argparse.ArgumentParser(add_help=False)
+    for name in ("shipping", "payment"):
+        methods.add_argument(
+            f"--{name}", required=True, metavar="CODE", help="a code from `order choices`"
+        )
+    order = commands.add_parser("order", help="preview, place, list and follow orders")
     under = order.add_subparsers(dest="action", required=True, metavar="ACTION")
+    takes = single("orders", required=True)
+    add(
+        under,
+        "choices",
+        "list the shipping and payment methods for a cart",
+        _order_choices,
+        render.choices,
+        takes,
+        cart_id,
+    )
+    add(
+        under,
+        "preview",
+        "show what an order would be, without ordering",
+        _order_preview,
+        render.preview,
+        takes,
+        cart_id,
+        methods,
+    )
+    place = add(
+        under,
+        "place",
+        "ORDER a cart. This spends money and needs `allow` under [orders] in the config",
+        _order_place,
+        render.order,
+        takes,
+        cart_id,
+        methods,
+    )
+    place.add_argument(
+        "--confirm", required=True, metavar="CODE", help="the code `order preview` printed"
+    )
     status = add(
         under,
         "status",
