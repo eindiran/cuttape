@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape.config import ONLY_VARIABLE
 from cuttape.errors import Code, ConfigError, SupplierError
 from cuttape.state import Limits, RateLimiter
-from cuttape.suppliers import base, digikey
+from cuttape.suppliers import base, digikey, mouser
 from cuttape.transport import Effect, Transport, urllib_send
 
 if TYPE_CHECKING:
@@ -41,6 +41,7 @@ SUPPLIERS: dict[str, Entry] = {
     digikey.NAME: Entry(
         digikey.DigiKey, digikey.LIMITS, ("digikey_client_id", "digikey_client_secret")
     ),
+    mouser.NAME: Entry(mouser.Mouser, mouser.LIMITS, ("mouser_api_key",)),
 }
 
 # Makes the client of a supplier that may have certain effects.

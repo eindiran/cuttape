@@ -21,9 +21,12 @@ from cuttape.suppliers import Connect
 from cuttape.transport import Effect
 from fakes import (
     DK_DETAILS_PATH,
+    DK_KEYWORD_PATH,
     FakeWeb,
+    answer,
     dk_details,
 )
+from test_mouser import found, product
 
 
 def _call(config: Config, connect: Connect, tool: str, arguments: dict[str, Any]) -> Any:
@@ -59,22 +62,47 @@ def test_no_tool_changes_anything_at_a_supplier(config: Config, connect: Connect
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 
-def test_agents_learn_what_the_user_prefers(config: Config, connect: Connect) -> None:
+def test_agents_learn_the_ranking_and_what_is_off(config: Config, connect: Connect) -> None:
     unranked = build(config, connect).instructions or ""
     assert "The user has not said which to prefer." in unranked
     assert "with the better offer" in unranked
-    ranked = build(dataclasses.replace(config, ranked=True), connect).instructions or ""
-    assert "prefers digikey." in ranked
-    assert "the supplier the user prefers" in ranked
+    chosen = dataclasses.replace(config, suppliers=("mouser",), ranked=True)
+    assert "prefers mouser. Also here: digikey." in (build(chosen, connect).instructions or "")
+    chosen = dataclasses.replace(config, ranked=True, disabled=("mouser",))
+    instructions = build(chosen, connect).instructions or ""
+    assert "the supplier the user prefers" in instructions
+    assert "Not here: mouser. Turned off by the user." in instructions
+    schema = json.dumps(_tools(chosen, connect)["get_part"].input_schema)
+    assert "mouser" not in schema
+    assert "Default: digikey." in schema
+    only = json.dumps(
+        _tools(dataclasses.replace(config, only=True), connect)["get_part"].input_schema
+    )
+    assert "digikey" in only
+    assert "mouser" not in only
     with pytest.raises(ConfigError):
-        build(dataclasses.replace(config, disabled=("digikey",)), connect)
+        build(dataclasses.replace(config, only=True, disabled=("digikey",)), connect)
 
 
 def test_no_text_is_so_long_that_clients_cut_it(config: Config, connect: Connect) -> None:
-    every_line = dataclasses.replace(config, ranked=True)
+    every_line = dataclasses.replace(config, suppliers=("mouser", "digikey"), ranked=True)
     instructions = build(every_line, connect).instructions or ""
     assert len(instructions) < 2048
     assert all(len(t.description) < 2048 for t in _tools(config, connect).values())
+
+
+def test_agents_learn_why_a_supplier_is_not_there(config: Config, connect: Connect) -> None:
+    (config.config_dir / "mouser_api_key").unlink()
+    instructions = build(config, connect).instructions or ""
+    assert "Not here: mouser. Keys are missing" in instructions
+    asked = {"part_number": "x", "suppliers": ["digikey", "mouser"]}
+    for using, reason in (
+        (config, "Keys are missing"),
+        (dataclasses.replace(config, disabled=("mouser",)), "Turned off by the user"),
+    ):
+        result = _call(using, connect, "get_part", asked)
+        assert result.is_error
+        assert reason in result.content[0].text
 
 
 def test_get_part(web: FakeWeb, config: Config, connect: Connect) -> None:
@@ -85,6 +113,16 @@ def test_get_part(web: FakeWeb, config: Config, connect: Connect) -> None:
     (entry,) = document["results"]
     assert (document["status"], entry["supplier"], entry["currency"]) == ("found", "digikey", "USD")
     assert entry["parts"][0]["offers"][1]["price_breaks"] == [[1, 0.55], [10, 0.482]]
+
+
+def test_partial_failure(web: FakeWeb, config: Config, connect: Connect) -> None:
+    web.on(DK_KEYWORD_PATH, answer({}, 500))
+    web.on("/api/v1/search/keyword", found(product()))
+    arguments = {"keywords": "regulator", "suppliers": ["digikey", "mouser"]}
+    document = _call(config, connect, "search_parts", arguments).structured_content
+    assert document["status"] == "partial"
+    assert document["results"][0]["error"]["code"] == "unavailable"
+    assert document["results"][1]["parts"]
 
 
 def test_bad_arguments_are_tool_errors(web: FakeWeb, config: Config, connect: Connect) -> None:

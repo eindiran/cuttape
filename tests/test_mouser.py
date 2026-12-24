@@ -1,0 +1,176 @@
+"""
+Mouser: search, conversion of its string fields, and errors sent with status 200.
+"""
+
+from typing import Any
+
+import pytest
+
+from cuttape.config import Config
+from cuttape.errors import Code, SupplierError
+from cuttape.suppliers import Connect
+from cuttape.suppliers.mouser import Mouser
+from cuttape.transport import Effect
+from fakes import FakeWeb, answer, body, query
+
+KEYWORD = "/search/keyword"
+PART = "/search/partnumber"
+
+
+def product(**changes: Any) -> dict[str, Any]:
+    return {
+        "Availability": "1,234 In Stock",
+        "AvailabilityInStock": "1234",
+        "DataSheetUrl": "https://example.com/reg1117.pdf",
+        "Description": "LDO Voltage Regulators 3.3V",
+        "ImagePath": "https://www.mouser.com/images/reg1117.jpg",
+        "LeadTime": "98 Days",
+        "LifecycleStatus": None,
+        "IsDiscontinued": "false",
+        "Manufacturer": "Example Semi",
+        "ManufacturerPartNumber": "REG1117-33",
+        "Min": "1",
+        "Mult": "5",
+        "MouserPartNumber": "511-REG1117-33",
+        "ProductAttributes": [
+            {"AttributeName": "Packaging", "AttributeValue": "Reel"},
+            {"AttributeName": "Packaging", "AttributeValue": "Cut Tape"},
+        ],
+        "PriceBreaks": [{"Quantity": 1, "Price": "$0.56", "Currency": "USD"}],
+        "ProductDetailUrl": "https://www.mouser.com/ProductDetail/511-REG1117-33",
+        **changes,
+    }
+
+
+def found(*products: dict[str, Any], total: int | None = None) -> Any:
+    results = {"NumberOfResult": total or len(products), "Parts": list(products)}
+    return answer({"Errors": [], "SearchResults": results})
+
+
+def failed(message: str, status: int = 200) -> Any:
+    errors = [{"Id": 0, "Code": "Invalid", "Message": message, "PropertyName": None}]
+    return answer({"Errors": errors, "SearchResults": None}, status)
+
+
+@pytest.fixture
+def mouser(connect: Connect, config: Config) -> Mouser:
+    return connect(config, "mouser", (Effect.READ,))
+
+
+def test_part_is_converted(web: FakeWeb, mouser: Mouser) -> None:
+    near = product(ManufacturerPartNumber="REG1117-33A", MouserPartNumber="511-REG1117-33A")
+    web.on(PART, found(near, product()))
+    matches = mouser.part("511-reg1117-33")
+    (part,) = matches.parts
+    assert (part.stock, part.lead_time_days, part.lifecycle) == (1234, 98, None)
+    (offer,) = part.offers
+    assert (offer.min_order_quantity, offer.order_multiple) == (1, 5)
+    assert (offer.packaging, offer.price_breaks) == ("Reel, Cut Tape", [(1, 0.56)])
+    assert (matches.currency, matches.total_matches) == ("USD", 1)
+    assert query(web.requests[0]) == {"apiKey": "test-search-key/+"}
+
+
+def test_search_request(web: FakeWeb, mouser: Mouser) -> None:
+    web.on(KEYWORD, found(product(), total=900))
+    assert mouser.search("regulator", 7, in_stock=True).total_matches == 900
+    assert body(web.requests[0]) == {
+        "SearchByKeywordRequest": {
+            "keyword": "regulator",
+            "records": 7,
+            "startingRecord": 0,
+            "searchOptions": "InStock",
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("fields", "stock"),
+    [
+        ({"AvailabilityInStock": "0", "Availability": "None"}, 0),
+        ({"AvailabilityInStock": None, "Availability": "1,234 In Stock"}, 1234),
+        ({"AvailabilityInStock": None, "Availability": "On Order"}, None),
+        ({"AvailabilityInStock": "", "Availability": None}, None),
+    ],
+)
+def test_stock(web: FakeWeb, mouser: Mouser, fields: dict[str, Any], stock: int | None) -> None:
+    web.on(PART, found(product(**fields)))
+    assert mouser.part("REG1117-33").parts[0].stock == stock
+
+
+@pytest.mark.parametrize(
+    ("fields", "notes"),
+    [
+        ({"RestrictionMessage": "Not sold in your region."}, ["Not sold in your region."]),
+        (
+            {"SuggestedReplacement": "511-REG1117B"},
+            ["Mouser suggests 511-REG1117B as a replacement."],
+        ),
+        ({"SuggestedReplacement": "511-REG1117-33"}, []),
+        ({"SuggestedReplacement": "", "RestrictionMessage": None}, []),
+    ],
+)
+def test_part_notes(web: FakeWeb, mouser: Mouser, fields: dict[str, Any], notes: list[str]) -> None:
+    web.on(PART, found(product(**fields)))
+    assert mouser.part("REG1117-33").parts[0].notes == notes
+
+
+@pytest.mark.parametrize(
+    ("entry", "price"),
+    [
+        ({"RawPrice": 0.123, "Price": "$0.12"}, 0.123),
+        ({"RawPrice": 0, "Price": "$1,234.50"}, 1234.5),
+        ({"Price": "1.234,50 EUR"}, None),
+    ],
+)
+def test_price(web: FakeWeb, mouser: Mouser, entry: dict[str, Any], price: float | None) -> None:
+    web.on(PART, found(product(PriceBreaks=[{"Quantity": 1, **entry}])))
+    assert mouser.part("REG1117-33").parts[0].offers[0].price_breaks == [(1, price)]
+
+
+@pytest.mark.parametrize(
+    ("message", "status", "code"),
+    [
+        ("Invalid unique identifier.", 200, Code.AUTH),
+        ("Maximum calls per minute exceeded", 403, Code.RATE_LIMITED),
+        ("Maximum calls per day exceeded", 403, Code.DAILY_QUOTA),
+        ("Something else", 200, Code.REJECTED),
+        ("Forbidden", 403, Code.FORBIDDEN),
+    ],
+)
+def test_errors(web: FakeWeb, mouser: Mouser, message: str, status: int, code: Code) -> None:
+    web.on(PART, failed(message, status))
+    with pytest.raises(SupplierError, match=message) as failure:
+        mouser.part("REG1117-33")
+    assert failure.value.code is code
+    assert len(web.requests) == 1
+
+
+@pytest.mark.parametrize("number", ["A|B", "AB", "A" * 41])
+def test_numbers_mouser_would_misread_are_not_sent(
+    web: FakeWeb, mouser: Mouser, number: str
+) -> None:
+    with pytest.raises(SupplierError) as failure:
+        mouser.part(number)
+    assert failure.value.code is Code.INVALID_QUERY
+    assert web.requests == []
+
+
+def test_typographic_characters_are_written_plainly(web: FakeWeb, mouser: Mouser) -> None:
+    web.on(PART, found(product(ManufacturerPartNumber="PHR-4")))
+    matches = mouser.part("PHR\N{NON-BREAKING HYPHEN}4")
+    assert body(web.requests[-1])["SearchByPartRequest"]["mouserPartNumber"] == "PHR-4"
+    assert (len(matches.parts), matches.notes) == (1, [])
+    web.on(KEYWORD, found(product()))
+    mouser.search("0.1\N{MICRO SIGN}F 10k\N{OHM SIGN}", 5, in_stock=False)
+    assert body(web.requests[-1])["SearchByKeywordRequest"]["keyword"] == "0.1uF 10kOhm"
+    asked = len(web.requests)
+    with pytest.raises(SupplierError, match="\N{DEGREE SIGN}") as failure:
+        mouser.search("50 \N{DEGREE SIGN}C", 5, in_stock=False)
+    assert failure.value.code is Code.INVALID_QUERY
+    assert len(web.requests) == asked
+
+
+def test_a_plain_message_is_passed_on(web: FakeWeb, mouser: Mouser) -> None:
+    web.on(PART, answer({"Message": "The request is invalid."}, 400))
+    with pytest.raises(SupplierError, match="HTTP 400: The request is invalid"):
+        mouser.part("REG1117-33")

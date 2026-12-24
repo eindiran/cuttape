@@ -6,7 +6,7 @@ says what the call can do: `Effect`. A `Transport` is made for certain effects a
 others, so a client made for lookups cannot change an account.
 
 No URL and no text of a library exception goes into an error message, and what a supplier
-answers is redacted first, since it can repeat a key.
+answers is redacted first: Mouser takes its key in the query string.
 """
 
 from __future__ import annotations

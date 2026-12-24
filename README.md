@@ -1,6 +1,6 @@
 # cuttape
 
-Looks up electronic and mechanical parts at one or more suppliers: stock, price breaks, order
+Looks up electronic and mechanical parts at several suppliers: stock, price breaks, order
 quantities, lifecycle, product page and datasheet. It cannot order. It is a command line tool and
 an [MCP](https://modelcontextprotocol.io) server that gives agents the same lookups.
 
@@ -9,6 +9,7 @@ You bring your own API keys (BYOK).
 | Supplier | Search | Part |
 | --- | --- | --- |
 | [DigiKey](https://developer.digikey.com) | yes | yes |
+| [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes |
 
 ## Install
 
@@ -21,21 +22,22 @@ needs Python 3.12 or newer, on macOS or Linux.
 
 ## Setup: bring your own keys
 
-Register with a supplier, accept its terms, and use your own keys and quota. There
+Register with one supplier or several, accept their terms, and use your own keys and quota. There
 is no cuttape server: a key is sent from your machine to the supplier that issued it only.
 `cuttape suppliers` shows which credentials are missing. Each goes on one line of its own file in
 `~/.config/cuttape/`, with mode 600, or in an environment variable such as
-`CUTTAPE_DIGIKEY_CLIENT_ID`. Do not paste keys into an agent's chat.
+`CUTTAPE_MOUSER_API_KEY`. Do not paste keys into an agent's chat.
 
 | Files | Where they come from |
 | --- | --- |
 | `digikey_client_id`, `digikey_client_secret` | A production app with [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations on developer.digikey.com. |
+| `mouser_api_key` | A [Search API](https://www.mouser.com/en/api-search/) key |
 
 [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py) lists the
-keys of the optional `~/.config/cuttape/config.toml`. `suppliers` names those that are asked by
-default, the preferred first, and `disabled` turns some off. For one run, or in one project's MCP
-settings, `CUTTAPE_SUPPLIERS` allows only the suppliers it names and `CUTTAPE_CONFIG_DIR` names
-another folder for config and keys. The MCP server reads them at start.
+keys of the optional `~/.config/cuttape/config.toml`. `suppliers = ["mouser", "digikey"]` are asked by
+default, the preferred first. `disabled = ["mouser"]` turns one off. For one run, or
+in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only those and
+`CUTTAPE_CONFIG_DIR` names another folder for config and keys. The MCP server reads them at start.
 
 ## Commands
 
@@ -45,7 +47,7 @@ another folder for config and keys. The MCP server reads them at start.
 | `cuttape part NUMBER` | Looks up one manufacturer or supplier number |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 
-`--from digikey` or `--from all` chooses suppliers. `--json` prints one JSON document, whose
+`--from digikey,mouser` or `--from all` chooses suppliers. `--json` prints one JSON document, whose
 fields [model.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/model.py)
 describes. `cuttape --help` lists the exit statuses.
 

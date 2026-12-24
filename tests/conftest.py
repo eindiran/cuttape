@@ -15,7 +15,7 @@ from cuttape.state import RateLimiter
 from cuttape.suppliers import SUPPLIERS, Connect
 from cuttape.suppliers.digikey import DigiKey
 from cuttape.transport import Effect, Request, Response, Transport
-from fakes import CLIENT_ID, CLIENT_SECRET, Clock, FakeWeb, token
+from fakes import CLIENT_ID, CLIENT_SECRET, CREDENTIALS, Clock, FakeWeb, token
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +50,7 @@ def config(tmp_path: Path) -> Config:
     directory = tmp_path / "config"
     directory.mkdir()
     credentials = {"digikey_client_id": CLIENT_ID, "digikey_client_secret": CLIENT_SECRET}
-    for name, value in credentials.items():
+    for name, value in (credentials | CREDENTIALS).items():
         path = directory / name
         path.write_text(f"{value}\n", encoding="utf-8")
         path.chmod(0o600)
