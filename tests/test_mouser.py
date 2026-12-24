@@ -1,5 +1,5 @@
 """
-Mouser: search, conversion of its string fields, and errors sent with status 200.
+Mouser: search, conversion of its string fields, errors sent with status 200, and carts.
 """
 
 from typing import Any
@@ -15,6 +15,7 @@ from fakes import FakeWeb, answer, body, query
 
 KEYWORD = "/search/keyword"
 PART = "/search/partnumber"
+INSERT = "/cart/items/insert"
 
 
 def product(**changes: Any) -> dict[str, Any]:
@@ -54,7 +55,7 @@ def failed(message: str, status: int = 200) -> Any:
 
 @pytest.fixture
 def mouser(connect: Connect, config: Config) -> Mouser:
-    return connect(config, "mouser", (Effect.READ,))
+    return connect(config, "mouser", (Effect.READ, Effect.ACCOUNT))
 
 
 def test_part_is_converted(web: FakeWeb, mouser: Mouser) -> None:
@@ -191,6 +192,36 @@ def test_longer_numbers_are_named_when_there_is_no_such_part(web: FakeWeb, mouse
     assert mouser.part("B4B").notes == []
 
 
+def test_new_cart_uses_the_order_key_and_shows_refused_lines(web: FakeWeb, mouser: Mouser) -> None:
+    lines = [
+        {
+            "MouserPartNumber": "511-A",
+            "Quantity": 10,
+            "UnitPrice": 0.5,
+            "ExtendedPrice": 5.0,
+            "Errors": [],
+        },
+        {"MouserPartNumber": "511-B", "Quantity": 1, "Errors": [{"Message": "Not available"}]},
+    ]
+    cart = {"CartKey": "key-1", "CurrencyCode": "USD", "MerchandiseTotal": 5.0, "CartItems": lines}
+    web.on(INSERT, answer({"Errors": [], **cart}))
+    made = mouser.create_cart([("511-A", 10), ("511-B", 1)])
+    assert (made.cart_id, made.total) == ("key-1", 5.0)
+    assert [line.problem for line in made.lines] == [None, "Not available"]
+    (sent,) = web.requests
+    assert query(sent) == {"apiKey": "test-order-key/+"}
+    assert body(sent)["CartItems"][0] == {"MouserPartNumber": "511-A", "Quantity": 10}
+
+
+def test_errors_deep_in_an_answer_do_not_show_the_key(web: FakeWeb, mouser: Mouser) -> None:
+    quoted = [{"Message": "bad call /cart?apiKey=test-order-key%2F%2B test-order-key/+"}]
+    line = {"MouserPartNumber": "511-A", "Errors": quoted}
+    web.on(INSERT, answer({"CartKey": "key-1", "CartItems": [line]}))
+    problem = mouser.create_cart([("511-A", 1)]).lines[0].problem or ""
+    assert "<redacted>" in problem
+    assert "test-order-key" not in problem
+
+
 def test_files_of_another_spelling_say_so(web: FakeWeb, mouser: Mouser) -> None:
     web.on(PART, found(product(ManufacturerPartNumber="DS1307+", MouserPartNumber="700-DS1307+")))
     part = mouser.files("DS1307")
@@ -200,7 +231,44 @@ def test_files_of_another_spelling_say_so(web: FakeWeb, mouser: Mouser) -> None:
     assert (exact.number, exact.notes) == ("DS1307+", [])
 
 
+def test_a_cart_with_errors_is_still_a_cart(web: FakeWeb, mouser: Mouser) -> None:
+    web.on(INSERT, answer({"CartKey": "key-1", "Errors": [{"Message": "One line failed"}]}))
+    cart = mouser.create_cart([("511-A", 10)])
+    assert (cart.cart_id, cart.notes) == ("key-1", ["Mouser says: One line failed"])
+
+
 def test_a_plain_message_is_passed_on(web: FakeWeb, mouser: Mouser) -> None:
     web.on(PART, answer({"Message": "The request is invalid."}, 400))
     with pytest.raises(SupplierError, match="HTTP 400: The request is invalid"):
         mouser.part("REG1117-33")
+
+
+def test_a_lost_cart_answer_is_not_repeated(web: FakeWeb, mouser: Mouser) -> None:
+    web.on(INSERT, answer({}, 502))
+    with pytest.raises(SupplierError) as failure:
+        mouser.create_cart([("511-A", 10)])
+    assert failure.value.code is Code.UNCERTAIN
+    assert len(web.requests) == 1
+
+
+def test_order_status(web: FakeWeb, mouser: Mouser) -> None:
+    line = {
+        "Quantity": 10,
+        "UnitPrice": 0.5,
+        "ExtPrice": 5.0,
+        "ProductInfo": {"MouserPartNumber": "511-A"},
+    }
+    order = {"OrderStatusName": "Shipped", "CurrencyCode": "USD", "OrderLines": [line]}
+    web.on(
+        "/orderhistory/webOrderNumber",
+        answer({**order, "SummaryDetail": {"OrderTotal": "$1,012.99"}}),
+    )
+    state = mouser.order("12345")
+    assert (state.status, state.total) == ("Shipped", 1012.99)
+    web.on("/orderhistory/webOrderNumber", answer({"WebOrderId": None, "OrderLines": None}))
+    with pytest.raises(SupplierError) as failure:
+        mouser.order("99")
+    assert failure.value.code is Code.NOT_FOUND
+    assert (state.lines[0].supplier_part_number, state.lines[0].total) == ("511-A", 5.0)
+    with pytest.raises(SupplierError):
+        mouser.order("../1")

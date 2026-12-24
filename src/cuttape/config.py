@@ -16,6 +16,10 @@ redirect_uri = "https://localhost"  # the OAuth callback of your DigiKey app, fo
 
 [mcmaster]
 agents = true            # offer McMaster-Carr to agents; its terms want written consent
+
+[orders]
+allow = true             # let `cuttape order place` spend money; default: false
+max_total = 200          # refuse a larger order, in the order's currency
 ```
 
 `CUTTAPE_SUPPLIERS=digikey,mouser` in the environment replaces `suppliers` for one run, and turns
@@ -43,7 +47,7 @@ if TYPE_CHECKING:
 
 CONFIG_DIR = Path("~/.config/cuttape")
 STATE_DIR = Path("~/.cache/cuttape")
-# What must survive the cache being cleared: logins.
+# What must survive the cache being cleared: the marks of ordered carts, and logins.
 DATA_DIR = Path("~/.local/share/cuttape")
 ONLY_VARIABLE = "CUTTAPE_SUPPLIERS"
 DIR_VARIABLE = "CUTTAPE_CONFIG_DIR"
@@ -70,7 +74,17 @@ class McMasterSettings:
     agents: bool = False
 
 
-_TABLES = {"digikey": DigiKeySettings, "mcmaster": McMasterSettings}
+@dataclass(frozen=True)
+class OrderSettings:
+    """
+    The `[orders]` table. No order can be placed until the user sets `allow`.
+    """
+
+    allow: bool = False
+    max_total: float | None = None
+
+
+_TABLES = {"digikey": DigiKeySettings, "mcmaster": McMasterSettings, "orders": OrderSettings}
 
 
 @dataclass(frozen=True)
@@ -84,6 +98,7 @@ class Config:
     digikey: DigiKeySettings = field(default_factory=DigiKeySettings)
     environ: Mapping[str, str] = field(default_factory=lambda: os.environ, repr=False)
     mcmaster: McMasterSettings = field(default_factory=McMasterSettings)
+    orders: OrderSettings = field(default_factory=OrderSettings)
     # Asked by default, the preferred first.
     suppliers: tuple[str, ...] = ("digikey",)
     # Whether the user set `suppliers`, so that their order says something.
@@ -140,13 +155,16 @@ class Config:
 
 def _checked(path: Path, table: str, key: str, value: Any) -> Any:
     """
-    A setting of the right type. `agents` is a switch, `redirect_uri` is an address, and the
-    others go into HTTP headers.
+    A setting of the right type. `max_total` is a number, `agents` and `allow` are switches,
+    `redirect_uri` is an address, and the others go into HTTP headers.
     """
     name = f"{path}: {table}.{key}"
-    if key == "agents":
+    if key in {"agents", "allow"}:
         if not isinstance(value, bool):
             raise ConfigError(f"{name} must be true or false")
+    elif key == "max_total":
+        if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            raise ConfigError(f"{name} must be a positive number")
     elif key == "redirect_uri":
         if not isinstance(value, str) or not value.startswith("https://"):
             raise ConfigError(f"{name} must be an https address")

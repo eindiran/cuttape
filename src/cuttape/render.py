@@ -158,6 +158,39 @@ def cart(document: Mapping[str, Any]) -> Iterator[str]:
     yield f"  next: {document['next']}"
 
 
+def choices(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    The shipping and payment methods for a cart.
+    """
+    for kind in ("shipping", "payment"):
+        yield f"--{kind}"
+        for choice in document[kind]:
+            cost = "" if choice["cost"] is None else f"  {choice['cost']:.2f}"
+            yield f"  {choice['code']}  {choice['name']}{cost}"
+
+
+def preview(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    What an order would be, and how to place it.
+    """
+    order = document["order"]
+    currency = order["currency"]
+    yield "This is a preview. Nothing has been ordered."
+    yield from lines(order["lines"], currency)
+    for name, key in (
+        ("parts", "merchandise_total"),
+        ("shipping", "shipping_cost"),
+        ("tax", "tax"),
+        ("fees", "fees"),
+        ("TOTAL", "total"),
+    ):
+        yield f"  {name}: {_amount(order[key], currency)}"
+    yield f"  ship to: {shown(order['ship_to'])}"
+    yield f"  by: {shown(order['shipping'])}, paid with: {shown(order['payment'])}"
+    yield "Once the user has approved this order, this command spends the money:"
+    yield f"  {document['place_command']}"
+
+
 def order(document: Mapping[str, Any]) -> Iterator[str]:
     """
     An order that was placed.
@@ -260,3 +293,5 @@ def suppliers(document: Mapping[str, Any]) -> Iterator[str]:
         yield f"{entry['name']} ({entry['label']}): {state}{default}"
         yield from (f"  problem: {problem}" for problem in entry["problems"])
         yield f"  can do: {', '.join(entry['features'])}"
+        if entry["missing_for_orders"]:
+            yield f"  for carts and orders: needs {', '.join(entry['missing_for_orders'])}"

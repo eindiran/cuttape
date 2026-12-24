@@ -199,6 +199,36 @@ class Cart:
 
 
 @dataclass(frozen=True)
+class Choice:
+    """
+    A shipping or payment method: what to pass to choose it, its name, and its cost.
+    """
+
+    code: str
+    name: str
+    cost: float | None
+
+
+@dataclass(frozen=True)
+class OrderPreview:
+    """
+    What an order of a cart would be. Nothing has been ordered.
+    """
+
+    cart_id: str
+    currency: str | None
+    lines: list[CartLine]
+    merchandise_total: float | None
+    shipping_cost: float | None
+    tax: float | None
+    fees: float | None
+    total: float | None
+    ship_to: str | None
+    shipping: str | None
+    payment: str | None
+
+
+@dataclass(frozen=True)
 class OrderState:
     """
     An order that was placed.

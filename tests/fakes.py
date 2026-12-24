@@ -15,6 +15,7 @@ CLIENT_ID = "test-client-id"
 CLIENT_SECRET = "test-client-secret/+"
 CREDENTIALS = {
     "mouser_api_key": "test-search-key/+",
+    "mouser_order_key": "test-order-key/+",
     "lcsc_api_key": "test-lcsc-key",
     "lcsc_api_secret": "test-lcsc-secret/+",
     "mcmaster_username": "a-user",
