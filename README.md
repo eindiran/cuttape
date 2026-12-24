@@ -1,15 +1,16 @@
 # cuttape
 
 Looks up electronic and mechanical parts at several suppliers: stock, price breaks, order
-quantities, lifecycle, product page and datasheet. It cannot order. It is a command line tool and
-an [MCP](https://modelcontextprotocol.io) server that gives agents the same lookups.
+quantities, lifecycle, product page and datasheet. It also saves datasheets, CAD files and
+images. It cannot order. It is a command line tool and an
+[MCP](https://modelcontextprotocol.io) server that gives agents the lookups and downloads.
 
 You bring your own API keys (BYOK).
 
-| Supplier | Search | Part |
-| --- | --- | --- |
-| [DigiKey](https://developer.digikey.com) | yes | yes |
-| [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes |
+| Supplier | Search | Part | Files |
+| --- | --- | --- | --- |
+| [DigiKey](https://developer.digikey.com) | yes | yes | datasheet, photo, CAD, documents |
+| [Mouser](https://api.mouser.com/api/docs/ui/index) | yes | yes | datasheet, photo |
 
 ## Install
 
@@ -45,6 +46,7 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 | --- | --- |
 | `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock` |
 | `cuttape part NUMBER` | Looks up one manufacturer or supplier number. `--manufacturer NAME` |
+| `cuttape files NUMBER`, `download NUMBER` | Lists or saves files. `--kind cad`, `--match step` |
 | `cuttape mcp` | Serves agents over stdio: `claude mcp add --scope user cuttape -- cuttape mcp` |
 
 `--from digikey,mouser` or `--from all` chooses suppliers. `--json` prints one JSON document, whose

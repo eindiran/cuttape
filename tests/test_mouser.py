@@ -170,6 +170,15 @@ def test_typographic_characters_are_written_plainly(web: FakeWeb, mouser: Mouser
     assert len(web.requests) == asked
 
 
+def test_a_part_that_is_not_sold_has_no_number_to_use(web: FakeWeb, mouser: Mouser) -> None:
+    unsold = product(Manufacturer="Other Co", MouserPartNumber="N/A")
+    web.on(PART, found(product(), unsold))
+    with pytest.raises(SupplierError) as failure:
+        mouser.files("REG1117-33")
+    assert "N/A" not in failure.value.message
+    assert "REG1117-33 (Other Co)" in failure.value.message
+
+
 def test_longer_numbers_are_named_when_there_is_no_such_part(web: FakeWeb, mouser: Mouser) -> None:
     longer = [product(ManufacturerPartNumber=f"B4B-PH-K-S(LF)({n})") for n in range(6)]
     web.on(PART, found(*longer, product(ManufacturerPartNumber="B4B-XH")))
@@ -180,6 +189,15 @@ def test_longer_numbers_are_named_when_there_is_no_such_part(web: FakeWeb, mouse
     assert "(4) and 1 more." in note
     assert "XH" not in note
     assert mouser.part("B4B").notes == []
+
+
+def test_files_of_another_spelling_say_so(web: FakeWeb, mouser: Mouser) -> None:
+    web.on(PART, found(product(ManufacturerPartNumber="DS1307+", MouserPartNumber="700-DS1307+")))
+    part = mouser.files("DS1307")
+    assert part.number == "700-DS1307+"
+    assert 'Found "DS1307+"' in part.notes[0]
+    exact = mouser.files("DS1307+")
+    assert (exact.number, exact.notes) == ("DS1307+", [])
 
 
 def test_a_plain_message_is_passed_on(web: FakeWeb, mouser: Mouser) -> None:

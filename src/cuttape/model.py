@@ -11,6 +11,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -82,6 +83,42 @@ class Matches:
     # What the user should know about how the answer came about.
     notes: list[str]
     parts: list[Part]
+
+
+class FileKind(StrEnum):
+    """
+    What a file of a part is for.
+    """
+
+    DATASHEET = "datasheet"
+    CAD = "cad"
+    IMAGE = "image"
+    # Drawings, change notices, certificates and the like.
+    DOCUMENT = "document"
+
+
+@dataclass(frozen=True)
+class RemoteFile:
+    """
+    A file a supplier has for a part, with a public address.
+    """
+
+    kind: FileKind
+    # What tells files of one kind apart, such as "3-D STEP".
+    label: str
+    url: str | None = None
+
+
+@dataclass(frozen=True)
+class PartFiles:
+    """
+    The files of one part. `number` is the part's own when it is not the one asked for, and
+    `notes` then say so.
+    """
+
+    number: str
+    notes: list[str]
+    files: list[RemoteFile]
 
 
 def makers(parts: Iterable[Part]) -> list[str]:

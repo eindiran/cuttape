@@ -23,6 +23,7 @@ from fakes import (
     TOKEN_PATH,
     Clock,
     FakeWeb,
+    answer,
     dk_details,
     dk_error,
     dk_keyword,
@@ -324,6 +325,60 @@ def test_empty_search_counts_zero_matches(web: FakeWeb, digikey: DigiKey) -> Non
     # DigiKey leaves the count out when nothing matches.
     web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
     assert digikey.search("GT2 belt 400mm", 5, in_stock=False).total_matches == 0
+
+
+def test_files_are_those_of_the_media_list(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_details(dk_product(PhotoUrl="https://x.example/p.jpg")))
+    links = (
+        ("Datasheets", "REG Series", "https://x.example/reg.pdf"),
+        ("CAD Models", "REG STP", "https://x.example/reg_stp.zip"),
+        ("PCN Assembly/Origin", "Mold 2021", "https://mm.digikey.com/pcn.pdf"),
+        ("Featured Product", "Buy it", "https://www.digikey.com/product-highlight/x"),
+        ("EDA Models", "REG by SnapEDA", "https://eda.example/reg"),
+        ("Datasheets", "No link", None),
+    )
+    media = [{"MediaType": kind, "Title": title, "Url": url} for kind, title, url in links]
+    web.on("/media", answer({"MediaLinks": media}))
+    found = digikey.files("REG1117-33")
+    assert [(f.kind, f.label, f.url) for f in found.files] == [
+        # DigiKey's list has no photo here, so the product's own one stays.
+        ("image", "image 1", "https://x.example/p.jpg"),
+        ("datasheet", "REG Series", "https://x.example/reg.pdf"),
+        ("cad", "REG STP", "https://x.example/reg_stp.zip"),
+        ("document", "PCN Assembly/Origin, Mold 2021", "https://mm.digikey.com/pcn.pdf"),
+    ]
+    assert found.notes == [
+        "CAD models to get in a browser: REG by SnapEDA, https://eda.example/reg"
+    ]
+    assert web.requests[-1].url.endswith("/497-1-1-ND/media")
+
+
+@pytest.mark.parametrize(("status", "notes"), [(404, 0), (400, 1)])
+def test_files_without_a_media_list(
+    web: FakeWeb, digikey: DigiKey, status: int, notes: int
+) -> None:
+    web.on(DK_DETAILS_PATH, dk_details())
+    web.on("/media", dk_error(status, "nothing"))
+    found = digikey.files("REG1117-33")
+    assert [f.kind for f in found.files] == ["datasheet"]
+    assert len(found.notes) == notes
+
+
+def test_listings_of_several_sellers_are_one_part(web: FakeWeb, digikey: DigiKey) -> None:
+    offers = [dk_offer("3P-1-ND", 5, MarketPlace=True)]
+    other = dk_product(ProductUrl="https://x.example/2", ProductVariations=offers)
+    web.on(DK_DETAILS_PATH, dk_error(404, "Duplicate Products found"))
+    web.on(DK_KEYWORD_PATH, dk_keyword(other, dk_product()))
+    assert [f.kind for f in digikey.files("REG1117-33").files] == ["datasheet"]
+    assert web.requests[-1].url.endswith("/497-1-1-ND/media")
+
+
+def test_files_are_asked_for_by_digikeys_own_listing(web: FakeWeb, digikey: DigiKey) -> None:
+    product = dk_product()
+    product["ProductVariations"].append(dk_offer("3P-1-ND", 5, MarketPlace=True))
+    web.on(DK_DETAILS_PATH, dk_details(product))
+    digikey.files("REG1117-33")
+    assert web.requests[-1].url.endswith("/497-1-1-ND/media")
 
 
 def test_answer_without_products_is_a_failure(web: FakeWeb, digikey: DigiKey) -> None:

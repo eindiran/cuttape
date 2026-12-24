@@ -1,5 +1,5 @@
 """
-The `cuttape` command: part lookup at several suppliers.
+The `cuttape` command: part lookup and files at several suppliers.
 
 Each command makes one JSON document. `render` turns it into text without `--json`.
 """
@@ -12,12 +12,14 @@ import json
 import os
 import sys
 from importlib.metadata import version
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cuttape import lookup, render, suppliers
+from cuttape import files, lookup, render, suppliers
 from cuttape.config import load_config
 from cuttape.errors import ConfigError, SupplierError
 from cuttape.lookup import Status
+from cuttape.model import FileKind
 from cuttape.suppliers import SUPPLIERS
 from cuttape.transport import Effect
 
@@ -97,14 +99,55 @@ def _asked(args: argparse.Namespace, config: Config) -> list[str]:
     return [n for n in suppliers.enabled(config) if suppliers.ready(config, n)] or default
 
 
+def _files(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect), "files")
+    return {"status": _OK, "supplier": client.name, **files.listing(client.files(args.query))}
+
+
+def _download(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect), "files")
+    kind = FileKind(args.kind) if args.kind else None
+    found = client.files(args.query)
+    wanted = files.chosen(found.files, kind, args.match)
+    saved = []
+    for file in wanted:
+        entry: dict[str, Any] = {"kind": str(file.kind), "label": file.label, "error": None}
+        try:
+            path = files.save(client, found.number, file, args.directory, replace=args.replace)
+            entry |= {"path": str(path.resolve()), "bytes": path.stat().st_size}
+        except (SupplierError, OSError) as e:
+            entry["error"] = lookup.failure(e)
+        saved.append(entry)
+    failed = [entry for entry in saved if entry["error"]]
+    status = _OK if not failed else Status.FAILED if len(failed) == len(saved) else Status.PARTIAL
+    return {
+        "status": str(status),
+        "supplier": client.name,
+        "number": found.number,
+        "notes": found.notes,
+        "files": saved,
+    }
+
+
 def _overview(_args: argparse.Namespace, config: Config, _connect: Connect) -> dict[str, Any]:
     return {"status": _OK, "suppliers": suppliers.overview(config)}
+
+
+def _one(args: argparse.Namespace, config: Config, connect: Connect) -> Any:
+    """
+    The client of the one supplier a command is for.
+    """
+    name = (
+        suppliers.allowed(config, [args.supplier]) if args.supplier else suppliers.default(config)
+    )[0]
+    return connect(config, name, (Effect.READ,))
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cuttape",
-        description="Look up electronic and mechanical parts at several suppliers.",
+        description="Look up electronic and mechanical parts at several suppliers, and "
+        "download their files.",
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -129,6 +172,22 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SUPPLIER[,...]",
         help=f'some of {names}, or "all" that are on and set up (default: see config)',
     )
+
+    def single(
+        feature: str,
+        *,
+        required: bool,
+        help_text: str = "",
+    ) -> argparse.ArgumentParser:
+        parent = argparse.ArgumentParser(add_help=False)
+        parent.add_argument(
+            "--from",
+            dest="supplier",
+            choices=suppliers.having(feature),
+            required=required,
+            help=help_text,
+        )
+        return parent
 
     number = argparse.ArgumentParser(add_help=False)
     number.add_argument(
@@ -157,6 +216,19 @@ def _parser() -> argparse.ArgumentParser:
         help="leave out other manufacturers' parts with this number",
     )
 
+    default = "default: the first of `suppliers` in the config"
+    one = single("files", required=False, help_text=default)
+    add(commands, "files", "list the files of a part", _files, render.files, one, number)
+    download = add(
+        commands, "download", "save files of a part", _download, render.saved, one, number
+    )
+    download.add_argument("--kind", choices=[str(k) for k in FileKind], help="default: all kinds")
+    download.add_argument("--match", metavar="TEXT", help='only labels with this text: "step"')
+    download.add_argument(
+        "--directory", "-d", type=Path, default=Path(), help="default: the current directory"
+    )
+    download.add_argument("--replace", action="store_true", help="overwrite existing files")
+
     add(
         commands,
         "suppliers",
@@ -164,7 +236,7 @@ def _parser() -> argparse.ArgumentParser:
         _overview,
         render.suppliers,
     )
-    commands.add_parser("mcp", help="serve lookups to agents as MCP tools over stdio")
+    commands.add_parser("mcp", help="serve lookups and downloads to agents as MCP tools over stdio")
     return parser
 
 

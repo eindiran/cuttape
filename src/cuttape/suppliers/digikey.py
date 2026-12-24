@@ -6,6 +6,7 @@ https://developer.digikey.com/products/product-information-v4/productsearch
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 import urllib.parse
@@ -17,10 +18,13 @@ from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
 from cuttape.suppliers.base import (
     TokenCache,
+    linked_files,
     numbered,
+    one_part,
+    part_files,
     texts,
 )
-from cuttape.transport import Effect, Endpoint
+from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -43,6 +47,7 @@ class Api(Endpoint):
         "https://api.digikey.com/products/v4/search/{number}/productdetails",
         Effect.READ,
     )
+    MEDIA = ("GET", "https://api.digikey.com/products/v4/search/{number}/media", Effect.READ)
 
 
 # https://developer.digikey.com/documentation, "Rate Limits".
@@ -55,6 +60,16 @@ _MAX_PRODUCTS = 50
 _KEYWORD_AGE_H = 24
 # A token is renewed this long before it expires (seconds). They last about 10 minutes.
 _RENEW_EARLY_S = 60.0
+_MAX_LABEL_CHARS = 80
+_MEDIA_KINDS = {
+    "Datasheets": model.FileKind.DATASHEET,
+    "Product Photos": model.FileKind.IMAGE,
+    "CAD Models": model.FileKind.CAD,
+}
+# Pages of other sites where a person can get symbols, footprints and 3D models.
+_EDA_PAGES = "EDA Models"
+# These serve web pages about the part. Its files are on other hosts.
+_PAGE_HOSTS = {"www.digikey.com", "media.digikey.com", "forum.digikey.com"}
 
 
 def _message(response: Response) -> str:
@@ -189,6 +204,34 @@ class DigiKey:
             parts=[_part(p) for p in found],
         )
 
+    def files(self, number: str) -> model.PartFiles:
+        """
+        The files of the one part with this number.
+        """
+        found, _, _, notes = self._numbered(number)
+        product = one_part(found, number, _numbers, _part)
+        files = linked_files(product.get("DatasheetUrl"), [product.get("PhotoUrl")])
+        own = _numbers(product)
+        more: list[str] = []
+        try:
+            # Other makers can use the manufacturer's number.
+            media = self._call(Api.MEDIA, number=_own_number(product))
+        except SupplierError as e:
+            if e.code is not Code.NOT_FOUND:
+                more = [f"DigiKey's list of further files failed: {e.message}."]
+        else:
+            listed, more = _media(media)
+            kinds = {file.kind for file in listed}
+            files = [*(file for file in files if file.kind not in kinds), *listed]
+        part = part_files(number, notes, own, files)
+        return dataclasses.replace(part, notes=[*part.notes, *more])
+
+    def fetch(self, file: model.RemoteFile) -> Response:
+        """
+        The content of a file that `files` gave.
+        """
+        return fetch_public(file.url or "")
+
     def _numbered(
         self, number: str
     ) -> tuple[list[dict[str, Any]], dict[str, Any], int | None, list[str]]:
@@ -298,6 +341,19 @@ def _numbers(product: dict[str, Any]) -> list[str]:
     )
 
 
+def _own_number(product: dict[str, Any]) -> str:
+    """
+    The number to ask DigiKey for more about a product by. The listings of third-party sellers
+    have fewer files than its own.
+    """
+    own = [
+        v.get("DigiKeyProductNumber")
+        for v in model.mappings(product.get("ProductVariations"))
+        if v.get("MarketPlace") is not True
+    ]
+    return [*_numbers(product), *texts(own)][-1]
+
+
 def _other_names(product: dict[str, Any]) -> list[str]:
     names = product.get("OtherNames")
     return texts(names) if isinstance(names, list) else []
@@ -369,3 +425,26 @@ def _part(product: dict[str, Any]) -> model.Part:
         datasheet_url=model.url(product.get("DatasheetUrl")),
         offers=offers,
     )
+
+
+def _media(answer: dict[str, Any]) -> tuple[list[model.RemoteFile], list[str]]:
+    """
+    The files among a part's media, and notes with the pages that have CAD models.
+    """
+    files, notes = [], []
+    for link in model.mappings(answer.get("MediaLinks")):
+        kind, title = model.text(link.get("MediaType")) or "", model.text(link.get("Title")) or ""
+        address = model.url(link.get("Url"))
+        if not address or urllib.parse.urlsplit(address).hostname in _PAGE_HOSTS:
+            continue
+        if kind == _EDA_PAGES:
+            notes.append(f"CAD models to get in a browser: {title}, {address}")
+            continue
+        known = _MEDIA_KINDS.get(kind)
+        label = title if known else ", ".join(filter(None, (kind, title)))
+        files.append(
+            model.RemoteFile(
+                known or model.FileKind.DOCUMENT, (label or kind)[:_MAX_LABEL_CHARS], address
+            )
+        )
+    return files, notes

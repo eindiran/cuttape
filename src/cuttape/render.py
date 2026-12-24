@@ -82,6 +82,30 @@ def _part(part: Mapping[str, Any], currency: str | None) -> Iterator[str]:
         yield f"    datasheet {part['datasheet_url']}"
 
 
+def files(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    The files a supplier has for a part.
+    """
+    yield from (f"note: {note}" for note in document["notes"])
+    for file in document["files"]:
+        label = "" if file["label"] == file["kind"] else f" ({file['label']})"
+        yield f"{file['kind']}{label}" + (f"  {file['url']}" if file["url"] else "")
+    if not document["files"]:
+        yield "no files"
+
+
+def saved(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    The files that were downloaded.
+    """
+    yield from (f"note: {note}" for note in document["notes"])
+    for file in document["files"]:
+        if file["error"]:
+            yield f"{file['kind']} {file['label']}: {error(file['error'])}"
+        else:
+            yield f"saved {file['path']} ({file['bytes']} bytes)"
+
+
 def suppliers(document: Mapping[str, Any]) -> Iterator[str]:
     """
     What each supplier can do and what it needs.

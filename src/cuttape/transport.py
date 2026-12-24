@@ -5,6 +5,9 @@ A supplier's API is called through an `Endpoint`, which fixes the method and the
 says what the call can do: `Effect`. A `Transport` is made for certain effects and refuses the
 others, so a client made for lookups cannot change an account.
 
+Files that suppliers host elsewhere, such as datasheets, are fetched with `fetch_public`,
+which sends no credentials and refuses addresses in private networks.
+
 No URL and no text of a library exception goes into an error message, and what a supplier
 answers is redacted first: Mouser takes its key in the query string.
 """
@@ -13,7 +16,10 @@ from __future__ import annotations
 
 import email.utils
 import http.client
+import ipaddress
 import json
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -38,6 +44,7 @@ _ATTEMPTS = 3
 # that gets no answer fails after about 20 s.
 _RETRY_WINDOW_S = 15.0
 _MAX_BODY_BYTES = 100_000_000
+_MAX_REDIRECTS = 5
 _MAX_MESSAGE_CHARS = 300
 _LONG_SECRET_CHARS = 16
 # How long an exhausted daily quota is believed when no Retry-After came (seconds).
@@ -174,12 +181,130 @@ def _exchange(request: Request, *handlers: urllib.request.BaseHandler) -> Respon
                 raise UnreachableError(f"more than {_MAX_BODY_BYTES // 1_000_000} MB")
             return Response(answer.status or 0, headers, body)
     except (OSError, ValueError, http.client.HTTPException) as e:
+        if isinstance(getattr(e, "reason", None), _PrivateAddressError):
+            raise SupplierError(
+                Code.BAD_RESPONSE, "the file's address is not a public one"
+            ) from None
         # Such an exception can quote the URL, so neither its text nor the cause is kept.
         # The name of the inner error tells a refused connection from a failed certificate.
         inner = getattr(e, "reason", None)
         raise UnreachableError(
             type(inner if isinstance(inner, Exception) else e).__name__
         ) from None
+
+
+class _PrivateAddressError(OSError):
+    """
+    A host is not on the public internet.
+    """
+
+
+def is_public(address: str) -> bool:
+    """
+    Whether an IP address is on the public internet. IPv6 forms that stand for an IPv4
+    address are not taken for public, since that one can be private.
+    """
+    ip = ipaddress.ip_address(address)
+    translated = isinstance(ip, ipaddress.IPv6Address) and (
+        ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip in _NAT64
+    )
+    return ip.is_global and not ip.is_multicast and not translated
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _public_socket(host: str, port: int, timeout: float) -> socket.socket:
+    """
+    A connection to a host whose addresses are all public. It goes to an address that was
+    checked, so a second answer of the name server cannot lead elsewhere.
+    """
+    found = [str(e[4][0]) for e in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+    if not found or not all(map(is_public, found)):
+        raise _PrivateAddressError
+    for address in found[:-1]:
+        try:
+            return socket.create_connection((address, port), timeout)
+        except OSError:
+            continue
+    return socket.create_connection((found[-1], port), timeout)
+
+
+class _PublicHTTPConnection(http.client.HTTPConnection):
+    @override
+    def connect(self) -> None:
+        self.sock = _public_socket(self.host, self.port, TIMEOUT_S)
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    @override
+    def connect(self) -> None:
+        plain = _public_socket(self.host, self.port, TIMEOUT_S)
+        self.sock = ssl.create_default_context().wrap_socket(plain, server_hostname=self.host)
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    @override
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_PublicHTTPConnection, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    @override
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_PublicHTTPSConnection, req)
+
+
+def public_send(request: Request) -> Response:
+    """
+    `urllib_send` for hosts on the public internet only. A proxy would make the check
+    pointless, so none is used.
+    """
+    no_proxy = urllib.request.ProxyHandler({})
+    return _exchange(request, no_proxy, _PublicHTTPHandler(), _PublicHTTPSHandler())
+
+
+def _web_address(url: str) -> str:
+    """
+    `url` with the characters escaped that suppliers leave as they are, such as spaces.
+
+    Raises `SupplierError` when it is no web address.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        usable = parts.scheme in {"http", "https"} and parts.hostname and (parts.port or 1)
+    except ValueError:
+        usable = False
+    if not usable:
+        raise SupplierError(Code.BAD_RESPONSE, "the file's address is not a web address")
+    kept = "%/:=&?~#+!$,;'@()*[]"
+    path, query = (urllib.parse.quote(part, safe=kept) for part in (parts.path, parts.query))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, ""))
+
+
+def fetch_public(url: str, send: Callable[[Request], Response] = public_send) -> Response:
+    """
+    Get a file from a URL that came from a supplier, following a few redirects.
+
+    Raises `SupplierError` when there is no file to be had.
+    """
+    for _ in range(_MAX_REDIRECTS):
+        url = _web_address(url)
+        try:
+            response = send(Request("GET", url, {"User-Agent": "cuttape", "Accept": "*/*"}, None))
+        except UnreachableError as e:
+            raise SupplierError(
+                Code.UNAVAILABLE, f"the file's host does not answer ({e})"
+            ) from None
+        if response.status in {301, 302, 303, 307, 308} and "location" in response.headers:
+            url = urllib.parse.urljoin(url, response.headers["location"])
+            continue
+        if response.status != HTTPStatus.OK:
+            raise SupplierError(
+                Code.UNAVAILABLE, f"the file's host answered HTTP {response.status}"
+            )
+        return response
+    raise SupplierError(Code.UNAVAILABLE, "the file's host redirects too often")
 
 
 class Classify(Protocol):
