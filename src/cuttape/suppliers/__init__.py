@@ -25,6 +25,8 @@ FEATURES: dict[str, type] = {
     "part": base.LooksUp,
     "files": base.HasFiles,
     "related": base.HasRelated,
+    "order status": base.ShowsOrders,
+    "order list": base.ListsOrders,
 }
 
 
