@@ -1,8 +1,8 @@
 """
-The result format DigiKey's answers are converted to.
+The result formats that every supplier's answers are converted to.
 
-None means unknown: DigiKey left the value out or sent something unreadable. A
-stock of 0 is only what DigiKey stated.
+None means unknown: the supplier left the value out or sent something unreadable. A stock of
+0 is only what a supplier stated.
 """
 
 from __future__ import annotations
@@ -12,10 +12,6 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
-
-# DigiKey: "Keyword search data is cached and may be up to 24 hours stale."
-# https://developer.digikey.com/faq
-DIGIKEY_KEYWORD_AGE_H = 24
 
 
 class PriceBreak(NamedTuple):
@@ -30,14 +26,14 @@ class PriceBreak(NamedTuple):
 @dataclass(frozen=True)
 class Offer:
     """
-    One way to order a part. DigiKey sells each packaging under its own number.
+    One way to order a part, such as one packaging.
     """
 
     distributor_part_number: str | None
     packaging: str | None
     stock: int | None
     min_order_quantity: int | None
-    # Sold and shipped by a third party through DigiKey.
+    # Sold and shipped by a third party through the supplier.
     marketplace: bool | None
     price_breaks: list[PriceBreak]
 
@@ -55,7 +51,7 @@ class Part:
     stock: int | None
     # The manufacturer's, for pieces beyond the stock.
     lead_time_days: int | None
-    # In DigiKey's words, such as "Active" or "Obsolete".
+    # In the supplier's words, such as "Active" or "Obsolete".
     lifecycle: str | None
     product_url: str | None
     datasheet_url: str | None
@@ -65,14 +61,14 @@ class Part:
 @dataclass(frozen=True)
 class Matches:
     """
-    What DigiKey answered.
+    What one supplier answered to a lookup.
     """
 
-    # Matches at DigiKey, of which `parts` can be the first few.
+    # Matches at the supplier, of which `parts` can be the first few.
     total_matches: int | None
     # ISO 8601, UTC.
     retrieved_at: str
-    # How old DigiKey says its data can be; None when it says nothing.
+    # How old the supplier says its data can be; None when it says nothing.
     may_be_stale_hours: int | None
     # Of all prices.
     currency: str | None
@@ -97,7 +93,7 @@ def text(value: Any) -> str | None:
 
 def url(value: Any) -> str | None:
     """
-    A web address, with the scheme DigiKey leaves out of some datasheet links added.
+    A web address, with the scheme added that some suppliers leave out.
     """
     address = text(value)
     if address and address.startswith("//"):
@@ -107,10 +103,10 @@ def url(value: Any) -> str | None:
 
 def count(value: Any) -> int | None:
     """
-    A whole number of 0 or more, from a number or a string such as "12".
+    A whole number of 0 or more, from a number or a string such as "12" or "1,234".
     """
-    if isinstance(value, str) and re.fullmatch(r"\d+", value.strip(), re.ASCII):
-        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"\d+|\d{1,3}(,\d{3})+", value.strip(), re.ASCII):
+        return int(value.replace(",", ""))
     if isinstance(value, float) and value.is_integer():
         value = int(value)
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
@@ -125,13 +121,20 @@ def positive(value: Any) -> int | None:
     return count(value) or None
 
 
-def price(value: Any) -> float | None:
+def money(value: Any) -> float | None:
     """
-    A price above 0. A 0 stands for a price that is not stated.
+    An amount of 0 or more.
     """
-    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+    if isinstance(value, int | float) and not isinstance(value, bool) and value >= 0:
         return float(value)
     return None
+
+
+def price(value: Any) -> float | None:
+    """
+    A unit price above 0. A 0 stands for a price that is not stated.
+    """
+    return money(value) or None
 
 
 def mapping(value: Any) -> dict[str, Any]:

@@ -8,9 +8,9 @@ import dataclasses
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from cuttape.digikey import LIMITS, NAME, DigiKey
-from cuttape.errors import Code, DistributorError
+from cuttape.errors import Code, SupplierError
 from cuttape.state import RateLimiter
+from cuttape.suppliers.digikey import LIMITS, NAME, DigiKey
 from cuttape.transport import Transport
 
 if TYPE_CHECKING:
@@ -63,7 +63,7 @@ def _run(query: str, ask: Callable[[], Matches]) -> dict[str, Any]:
     """
     try:
         matches = ask()
-    except DistributorError as e:
+    except SupplierError as e:
         error = {"code": str(e.code), "message": e.message, "retry_after_s": e.retry_after_s}
     except OSError as e:
         # Only the state directory raises this: the transport converts its own errors.

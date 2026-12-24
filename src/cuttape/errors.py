@@ -1,5 +1,5 @@
 """
-Why a lookup returned no results.
+Why a supplier could not do what was asked.
 """
 
 from __future__ import annotations
@@ -22,13 +22,17 @@ class Code(StrEnum):
     DAILY_QUOTA = "daily_quota"
     UNAVAILABLE = "unavailable"
     BAD_RESPONSE = "bad_response"
-    # The call counts or the token cannot be read or saved on this machine.
+    # The answer to a change was lost, so it may have been made.
+    UNCERTAIN = "uncertain"
+    # A safety rule of cuttape itself forbids the call.
+    NOT_ALLOWED = "not_allowed"
+    # The call counts, the token or an output file cannot be read or written here.
     LOCAL_STATE = "local_state"
 
 
-class DistributorError(Exception):
+class SupplierError(Exception):
     """
-    DigiKey could not answer. The message holds no credentials.
+    A supplier could not answer. The message is shown to the user and holds no credentials.
 
     `retry_after_s` is None when nothing says when to try again.
     """

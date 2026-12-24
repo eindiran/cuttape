@@ -1,9 +1,10 @@
 """
-Stand-ins for DigiKey: answers shaped after the published API spec, and a
+Stand-ins for the suppliers: answers shaped after the published API specs, and a
 `send` that plays them back and keeps the requests.
 """
 
 import json
+import urllib.parse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -12,8 +13,7 @@ from cuttape.transport import Request, Response
 
 CLIENT_ID = "test-client-id"
 CLIENT_SECRET = "test-client-secret/+"
-ACCOUNT_ID = "9990001"
-SECRETS = (CLIENT_ID, CLIENT_SECRET, ACCOUNT_ID)
+SECRETS = (CLIENT_ID, CLIENT_SECRET)
 
 TOKEN_PATH = "/v1/oauth2/token"
 DK_KEYWORD_PATH = "/products/v4/search/keyword"
@@ -142,3 +142,17 @@ def dk_keyword(
 
 def dk_error(status: int, message: str, headers: Mapping[str, str] | None = None) -> Response:
     return answer({"StatusCode": status, "ErrorMessage": message}, status, headers)
+
+
+def body(request: Request) -> Any:
+    """
+    The JSON a request sent.
+    """
+    return json.loads(request.body or b"null")
+
+
+def query(request: Request) -> dict[str, str]:
+    """
+    The query parameters of a request.
+    """
+    return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(request.url).query))

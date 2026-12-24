@@ -5,25 +5,30 @@ The endpoint allowlist, retries, rate limits, redaction and the real HTTP client
 import http.server
 import json
 import re
+import subprocess
+import sys
 import threading
 import traceback
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from email.utils import formatdate
 from pathlib import Path
 
 import pytest
 
 import cuttape
+from cuttape import transport
 from cuttape.config import Config
-from cuttape.digikey import DigiKey
-from cuttape.errors import Code, DistributorError
+from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits, RateLimiter
+from cuttape.suppliers.digikey import Api, DigiKey
 from cuttape.transport import (
     TIMEOUT_S,
+    Effect,
     Endpoint,
     Request,
     Response,
+    Transport,
     UnreachableError,
     retry_after_s,
     urllib_send,
@@ -41,21 +46,21 @@ from fakes import (
     dk_keyword,
 )
 
-Build = Callable[[Config], DigiKey]
-
 PACKAGE = Path(cuttape.__file__).parent
 
 
-def test_the_allowlist_is_the_three_read_endpoints() -> None:
-    assert {e.value for e in Endpoint} == {
-        ("POST", "https://api.digikey.com/v1/oauth2/token"),
-        ("POST", "https://api.digikey.com/products/v4/search/keyword"),
-        ("GET", "https://api.digikey.com/products/v4/search/{number}/productdetails"),
+def test_every_request_this_program_can_make() -> None:
+    made = {(e.effect.value, e.method, e.value[1]) for e in Api}
+    digikey = "https://api.digikey.com/products/v4/search"
+    assert made == {
+        ("read", "POST", "https://api.digikey.com/v1/oauth2/token"),
+        ("read", "POST", f"{digikey}/keyword"),
+        ("read", "GET", f"{digikey}/{{number}}/productdetails"),
     }
 
 
 def test_only_the_transport_opens_connections() -> None:
-    for path in PACKAGE.glob("*.py"):
+    for path in PACKAGE.rglob("*.py"):
         source = path.read_text(encoding="utf-8")
         if path.name != "transport.py":
             assert not re.search(
@@ -67,7 +72,7 @@ def test_only_the_transport_opens_connections() -> None:
     "number", ["../../../ordering/v3/orders", "a/b?c=d#e", "X/../../keyword", "%2e%2e/x"]
 )
 def test_a_part_number_stays_one_path_segment(number: str) -> None:
-    url = Endpoint.DIGIKEY_DETAILS.url(number)
+    url = Api.DETAILS.url(number=number)
     assert re.fullmatch(
         r"https://api\.digikey\.com/products/v4/search/[A-Za-z0-9._~%-]+/productdetails", url
     )
@@ -75,13 +80,45 @@ def test_a_part_number_stays_one_path_segment(number: str) -> None:
 
 @pytest.mark.parametrize("number", ["", ".", ".."])
 def test_dot_segments_are_refused(number: str) -> None:
-    with pytest.raises(DistributorError):
-        Endpoint.DIGIKEY_DETAILS.url(number)
+    with pytest.raises(SupplierError):
+        Api.DETAILS.url(number=number)
 
 
 def test_other_endpoints_take_no_number() -> None:
-    with pytest.raises(ValueError, match="DIGIKEY_DETAILS"):
-        Endpoint.DIGIKEY_KEYWORD.url("x")
+    with pytest.raises(ValueError, match="do not fit"):
+        Api.KEYWORD.url(number="x")
+
+
+class Change(Endpoint):
+    """
+    A request that changes an account.
+    """
+
+    MAKE = ("POST", "https://x.example/change", Effect.ACCOUNT)
+
+
+def accept(response: Response, retry_after_s: float | None) -> SupplierError | None:
+    return None
+
+
+def test_only_the_allowed_kinds_of_calls_are_made(web: FakeWeb, tmp_path: Path) -> None:
+    web.on("/change", answer({}))
+    limiter = RateLimiter(tmp_path / "calls.json", Limits(10, 10))
+    with pytest.raises(SupplierError) as failure:
+        Transport(limiter, web).call(Change.MAKE, accept)
+    assert failure.value.code is Code.NOT_ALLOWED
+    assert web.requests == []
+    Transport(limiter, web, allow=(Effect.ACCOUNT,)).call(Change.MAKE, accept)
+    assert len(web.requests) == 1
+
+
+def test_a_change_without_an_answer_is_not_repeated(web: FakeWeb, tmp_path: Path) -> None:
+    web.on("/change", answer({}, 502))
+    limiter = RateLimiter(tmp_path / "calls.json", Limits(10, 10))
+    with pytest.raises(SupplierError) as failure:
+        Transport(limiter, web, allow=(Effect.ACCOUNT,)).call(Change.MAKE, accept)
+    assert failure.value.code is Code.UNCERTAIN
+    assert len(web.requests) == 1
 
 
 def test_short_retry_after_is_waited_for(web: FakeWeb, digikey: DigiKey, clock: Clock) -> None:
@@ -93,7 +130,7 @@ def test_short_retry_after_is_waited_for(web: FakeWeb, digikey: DigiKey, clock: 
 
 def test_long_retry_after_is_reported(web: FakeWeb, digikey: DigiKey, clock: Clock) -> None:
     web.on(DK_DETAILS_PATH, dk_error(429, "BurstLimit exceeded", {"retry-after": "45"}))
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         digikey.part("REG1117-33")
     assert (failure.value.code, failure.value.retry_after_s) == (Code.RATE_LIMITED, 45)
     assert clock.slept == []
@@ -101,7 +138,7 @@ def test_long_retry_after_is_reported(web: FakeWeb, digikey: DigiKey, clock: Clo
 
 def test_retries_are_bounded(web: FakeWeb, digikey: DigiKey, clock: Clock) -> None:
     web.on(DK_DETAILS_PATH, answer({}, 503))
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         digikey.part("REG1117-33")
     assert failure.value.code is Code.UNAVAILABLE
     assert len(web.sent_to(DK_DETAILS_PATH)) == 3
@@ -119,7 +156,7 @@ def test_exhausted_quota_stops_calls_until_it_ends(
     daily = dk_error(429, "Daily Ratelimit exceeded", {"retry-after": "5"})
     web.on(DK_DETAILS_PATH, daily, dk_details())
     for _ in range(2):
-        with pytest.raises(DistributorError) as failure:
+        with pytest.raises(SupplierError) as failure:
             digikey.part("REG1117-33")
         assert failure.value.code is Code.DAILY_QUOTA
     assert len(web.sent_to(DK_DETAILS_PATH)) == 1
@@ -136,7 +173,7 @@ def test_a_lookup_without_an_answer_gives_up_soon(
 
     web.on(DK_DETAILS_PATH, time_out)
     started = clock.time
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         digikey.part("REG1117-33")
     assert failure.value.code is Code.UNAVAILABLE
     assert len(web.sent_to(DK_DETAILS_PATH)) == 2
@@ -148,7 +185,7 @@ def test_an_absurd_retry_after_blocks_for_a_day_at_most(
 ) -> None:
     daily = dk_error(429, "Daily Ratelimit exceeded", {"retry-after": "999999999"})
     web.on(DK_DETAILS_PATH, daily, dk_details())
-    with pytest.raises(DistributorError):
+    with pytest.raises(SupplierError):
         digikey.part("REG1117-33")
     clock.time += 86401
     assert digikey.part("REG1117-33").parts
@@ -161,7 +198,7 @@ def test_minute_limit_holds_across_processes(tmp_path: Path, clock: Clock) -> No
 
     limiter().acquire()
     limiter().acquire()
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         limiter().acquire()
     assert failure.value.code is Code.RATE_LIMITED
     assert failure.value.retry_after_s == pytest.approx(60, abs=0.1)
@@ -170,11 +207,22 @@ def test_minute_limit_holds_across_processes(tmp_path: Path, clock: Clock) -> No
     assert clock.slept == [pytest.approx(5, abs=0.1)]
 
 
+def test_limits_hold_for_processes_at_the_same_time(tmp_path: Path) -> None:
+    code = (
+        "import sys; from pathlib import Path; from cuttape.state import Limits, RateLimiter\n"
+        "for _ in range(40): RateLimiter(Path(sys.argv[1]), Limits(10000, 10000)).acquire()"
+    )
+    path = tmp_path / "calls.json"
+    running = [subprocess.Popen([sys.executable, "-c", code, str(path)]) for _ in range(4)]
+    assert [p.wait() for p in running] == [0] * 4
+    assert len(json.loads(path.read_text())["calls"]) == 160
+
+
 def test_day_limit(tmp_path: Path, clock: Clock) -> None:
     limiter = RateLimiter(tmp_path / "calls.json", Limits(100, 3), now=clock.now, sleep=clock.sleep)
     for _ in range(3):
         limiter.acquire()
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         limiter.acquire()
     assert failure.value.code is Code.DAILY_QUOTA
     clock.time += 86401
@@ -196,7 +244,7 @@ def test_secrets_are_redacted_from_errors(web: FakeWeb, digikey: DigiKey) -> Non
         return " ".join([*request.headers.values(), CLIENT_SECRET, encoded])
 
     web.on(DK_KEYWORD_PATH, lambda r: dk_error(400, echo(r)))
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         digikey.search("x", 1, in_stock=False)
     shown = "".join(traceback.format_exception(failure.value))
     assert "<redacted>" in shown
@@ -235,6 +283,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b'{"a": 1}')
 
+    def do_GET(self) -> None:
+        self.do_POST()
+
     def log_message(self, format: str, *args: object) -> None:
         pass
 
@@ -252,6 +303,17 @@ def test_http_client_returns_error_answers(server: str) -> None:
     response = urllib_send(Request("POST", f"{server}/x", {}, b"{}"))
     assert (response.status, response.headers["retry-after"]) == (429, "3")
     assert response.json() == {"a": 1}
+
+
+def test_http_client_says_what_failed() -> None:
+    with pytest.raises(UnreachableError, match="ConnectionRefusedError"):
+        urllib_send(Request("GET", "http://127.0.0.1:1/", {}, None))
+
+
+def test_a_huge_answer_is_not_read_to_the_end(server: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transport, "_MAX_BODY_BYTES", 3)
+    with pytest.raises(UnreachableError, match="more than"):
+        urllib_send(Request("GET", f"{server}/x", {}, None))
 
 
 def test_http_client_does_not_follow_redirects(server: str) -> None:
