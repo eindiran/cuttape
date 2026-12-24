@@ -66,6 +66,7 @@ class Option:
     marketplace: bool | None
     lifecycle: str | None
     notes: list[str]
+    currency: str | None = None
 
 
 @dataclass
@@ -90,9 +91,13 @@ class _Plan:
     suppliers: tuple[str, ...]
     # The supplier of each part, or None where none of `suppliers` has it.
     chosen: tuple[str | None, ...]
-    total: float
+    # Scalar total when all orders share one currency; None for mixed-currency plans.
+    total: float | None
     # Each part from a third party counts as one of its own, since offers do not name the seller.
     shipments: int
+    currency: str | None = None
+    # Per-currency subtotals, ordered by supplier preference.
+    totals: tuple[tuple[str, float], ...] = ()
 
     @property
     def missing(self) -> int:
@@ -130,25 +135,28 @@ def plan(
         raise SupplierError(Code.INVALID_QUERY, f"a plan takes 1 to {MAX_PARTS} parts")
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
         answers = list(pool.map(lambda client: _ask(client, wanted, sleep), clients))
-    currency = _one_currency(answers)
+    currencies = {a.supplier: a.currency for a in answers}
+    priced_currencies = {a.currency for a in answers if any(isinstance(p, Option) for p in a.parts)}
+    currency = priced_currencies.pop() if len(priced_currencies) == 1 else None
     options = [
         {a.supplier: o for a in answers if isinstance(o := a.parts[i], Option)}
         for i in range(len(wanted))
     ]
-    plans = _plans(options, [a.supplier for a in answers])
+    plans = _plans(options, [a.supplier for a in answers], currencies)
     return {
         "status": str(_status(answers, plans)),
         "currency": currency,
         "suppliers": [
             {
                 "supplier": a.supplier,
+                "currency": a.currency,
                 "error": a.error,
                 "retrieved_at": a.retrieved_at,
                 "may_be_stale_hours": a.may_be_stale_hours,
             }
             for a in answers
         ],
-        "plans": [_shown(p, wanted, options) for p in plans],
+        "plans": [_shown(p, wanted, options, currencies) for p in plans],
         "parts": [
             {
                 **dataclasses.asdict(part),
@@ -287,6 +295,7 @@ def _option(supplier: str, matches: model.Matches, wanted: Wanted) -> Option | s
         marketplace=offer.marketplace,
         lifecycle=part.lifecycle,
         notes=[*matches.notes, *part.notes],
+        currency=matches.currency,
     )
 
 
@@ -339,47 +348,136 @@ def _reason(parts: Sequence[model.Part], wanted: int, *, priced: bool) -> str:
     return ". ".join([reason, *said])
 
 
-def _one_currency(answers: Sequence[_Answers]) -> str | None:
+def _plans(
+    options: Sequence[dict[str, Option]],
+    names: Sequence[str],
+    currencies: dict[str, str | None],
+) -> list[_Plan]:
     """
-    The currency of the first supplier that has prices. Those of others in another one cannot
-    be compared, so they are taken out.
+    Each supplier alone, each larger number of shipments within a currency that saves money or
+    gets more parts, and cross-currency combinations only when they cover more parts than any
+    single-currency plan with as few shipments.
     """
-    priced = [a for a in answers if any(isinstance(p, Option) for p in a.parts)]
-    if not priced:
-        return None
-    currency = priced[0].currency
-    for answer in priced[1:]:
-        if answer.currency != currency:
-            said = f"priced in {answer.currency or 'an unknown currency'}"
-            answer.parts = [said if isinstance(p, Option) else p for p in answer.parts]
-    return currency
+    groups = _currency_groups(names, currencies)
+    single_currency = [
+        p for group in groups for p in _group_plans(options, group, currencies, names[:1])
+    ]
+    mixed = _mixed_plans(options, names, currencies, single_currency) if len(groups) > 1 else []
+    rank = _currency_rank(names, currencies)
+    return sorted(
+        dict.fromkeys([*single_currency, *mixed]),
+        key=lambda p: (
+            p.missing,
+            p.shipments,
+            rank.get(p.currency, len(names)) if p.total is not None else len(names),
+            p.total if p.total is not None else float("inf"),
+        ),
+    )
 
 
-def _plans(options: Sequence[dict[str, Option]], names: Sequence[str]) -> list[_Plan]:
+def _currency_groups(names: Sequence[str], currencies: dict[str, str | None]) -> list[list[str]]:
     """
-    Each supplier alone, and each larger number of shipments that saves money or gets more
-    parts: the best choice of all, and the best that keeps the preferred supplier.
+    Suppliers grouped by stated currency. Each supplier with an unknown currency stays alone so
+    unknown currencies are never added together.
     """
+    by_code: dict[str, list[str]] = {}
+    groups: list[list[str]] = []
+    for name in names:
+        code = currencies.get(name)
+        if code is None:
+            groups.append([name])
+            continue
+        if code not in by_code:
+            by_code[code] = []
+            groups.append(by_code[code])
+        by_code[code].append(name)
+    return groups
+
+
+def _currency_rank(
+    names: Sequence[str], currencies: dict[str, str | None]
+) -> dict[str | None, int]:
+    rank: dict[str | None, int] = {}
+    for index, name in enumerate(names):
+        code = currencies.get(name)
+        if code is not None and code not in rank:
+            rank[code] = index
+    return rank
+
+
+def _group_plans(
+    options: Sequence[dict[str, Option]],
+    group: Sequence[str],
+    currencies: dict[str, str | None],
+    preferred: Sequence[str],
+) -> list[_Plan]:
+    currency = currencies.get(group[0]) if group else None
     possible = [
         made
-        for size in range(1, len(names) + 1)
-        for some in combinations(names, size)
+        for size in range(1, len(group) + 1)
+        for some in combinations(group, size)
         for sold_by in (_cheapest, _own_first)
-        if set((made := _made(options, some, sold_by)).chosen) >= set(some)
+        if set((made := _made(options, some, sold_by, currency)).chosen) >= set(some)
     ]
     alone = [p for p in possible if len(p.suppliers) == 1]
-    best = [*_worthwhile(possible, ()), *_worthwhile(possible, names[:1])]
+    keep = preferred if set(preferred) <= set(group) else ()
+    best = [*_worthwhile(possible, ()), *(_worthwhile(possible, keep) if keep else ())]
     # Another shipment has to gain something, also when it is for the preferred supplier.
-    kept = dict.fromkeys(
-        p
-        for p in [*alone, *best]
-        if len(p.suppliers) == 1
-        or not any(
-            q.shipments < p.shipments and (q.missing, q.total) <= (p.missing, p.total)
-            for q in possible
+    return list(
+        dict.fromkeys(
+            p
+            for p in [*alone, *best]
+            if len(p.suppliers) == 1
+            or not any(
+                q.shipments < p.shipments
+                and (q.missing, q.total or 0.0) <= (p.missing, p.total or 0.0)
+                for q in possible
+            )
         )
     )
-    return sorted(kept, key=lambda p: (p.missing, p.shipments, p.total))
+
+
+def _mixed_plans(
+    options: Sequence[dict[str, Option]],
+    names: Sequence[str],
+    currencies: dict[str, str | None],
+    single_currency: Sequence[_Plan],
+) -> list[_Plan]:
+    """
+    Plans combining suppliers in different currencies, kept only when they cover strictly more
+    parts than any plan with at most as many shipments.
+    """
+    candidates = [
+        made
+        for size in range(2, len(names) + 1)
+        for some in combinations(names, size)
+        if _spans_currencies(some, currencies)
+        for prefer_own in (False, True)
+        if set((made := _made_mixed(options, some, currencies, prefer_own=prefer_own)).chosen)
+        >= set(some)
+    ]
+    kept: list[_Plan] = []
+    # Track the fewest missing parts achievable at or below each shipment count.
+    best_missing: int | None = None
+    for count in sorted({p.shipments for p in [*single_currency, *candidates]}):
+        single_best = min(
+            (p.missing for p in single_currency if p.shipments == count), default=None
+        )
+        if single_best is not None and (best_missing is None or single_best < best_missing):
+            best_missing = single_best
+        mixed_here = [p for p in candidates if p.shipments == count]
+        if not mixed_here:
+            continue
+        top = min(mixed_here, key=lambda p: (p.missing, tuple(names.index(s) for s in p.suppliers)))
+        if best_missing is None or top.missing < best_missing:
+            best_missing = top.missing
+            kept.append(top)
+    return kept
+
+
+def _spans_currencies(some: Sequence[str], currencies: dict[str, str | None]) -> bool:
+    codes = [currencies.get(name) for name in some]
+    return None in codes or len(set(codes)) > 1
 
 
 def _cheapest(option: Option) -> tuple[float, bool]:
@@ -397,6 +495,7 @@ def _made(
     options: Sequence[dict[str, Option]],
     some: Sequence[str],
     sold_by: Callable[[Option], tuple[float, float]],
+    currency: str | None,
 ) -> _Plan:
     chosen = tuple(
         min((n for n in some if n in part), key=lambda n: sold_by(part[n]), default=None)
@@ -406,7 +505,45 @@ def _made(
     third_party = sum(bool(o.marketplace) for o in bought)
     own = {o.supplier for o in bought if not o.marketplace}
     total = round(sum(o.cost for o in bought), 2)
-    return _Plan(tuple(some), chosen, total, len(own) + third_party)
+    totals = ((currency, total),) if currency else ()
+    return _Plan(tuple(some), chosen, total, len(own) + third_party, currency, totals)
+
+
+def _made_mixed(
+    options: Sequence[dict[str, Option]],
+    some: Sequence[str],
+    currencies: dict[str, str | None],
+    *,
+    prefer_own: bool,
+) -> _Plan:
+    """
+    Assign each part without comparing prices across different currencies: prefer the currency
+    of the earliest supplier in `some` that carries the part, then compare costs within it.
+    """
+    rank = _currency_rank(some, currencies)
+
+    def pick(name: str, option: Option) -> tuple[Any, ...]:
+        code = currencies.get(name)
+        currency_order = rank.get(code, len(some))
+        return (
+            bool(option.marketplace) if prefer_own else False,
+            currency_order,
+            option.cost,
+            bool(option.marketplace),
+        )
+
+    chosen = tuple(
+        min((n for n in some if n in part), key=lambda n: pick(n, part[n]), default=None)
+        for part in options
+    )
+    bought = [part[name] for part, name in zip(options, chosen, strict=True) if name]
+    third_party = sum(bool(o.marketplace) for o in bought)
+    own = {o.supplier for o in bought if not o.marketplace}
+    subtotals: dict[str, float] = {}
+    for option in bought:
+        label = option.currency or "unknown"
+        subtotals[label] = round(subtotals.get(label, 0.0) + option.cost, 2)
+    return _Plan(tuple(some), chosen, None, len(own) + third_party, None, tuple(subtotals.items()))
 
 
 def _worthwhile(plans: Sequence[_Plan], keep: Collection[str]) -> Iterator[_Plan]:
@@ -416,23 +553,32 @@ def _worthwhile(plans: Sequence[_Plan], keep: Collection[str]) -> Iterator[_Plan
     best: tuple[int, float] | None = None
     fitting = [p for p in plans if set(keep) <= set(p.suppliers)]
     for count in sorted({p.shipments for p in fitting}):
-        top = min((p for p in fitting if p.shipments == count), key=lambda p: (p.missing, p.total))
-        if best is None or (top.missing, top.total) < best:
-            best = (top.missing, top.total)
+        top = min(
+            (p for p in fitting if p.shipments == count),
+            key=lambda p: (p.missing, p.total or 0.0),
+        )
+        key = (top.missing, top.total or 0.0)
+        if best is None or key < best:
+            best = key
             yield top
 
 
 def _shown(
-    made: _Plan, wanted: Sequence[Wanted], options: Sequence[dict[str, Option]]
+    made: _Plan,
+    wanted: Sequence[Wanted],
+    options: Sequence[dict[str, Option]],
+    currencies: dict[str, str | None],
 ) -> dict[str, Any]:
     rows = list(zip(wanted, options, made.chosen, strict=True))
-    return {
+    shown: dict[str, Any] = {
         "total": made.total,
+        "currency": made.currency,
         "shipments": made.shipments,
         "missing": [part.part_number for part, _, name in rows if name is None],
         "orders": [
             {
                 "supplier": supplier,
+                "currency": currencies.get(supplier),
                 "total": round(sum(o[supplier].cost for _, o, name in rows if name == supplier), 2),
                 "part_numbers": [part.part_number for part, _, name in rows if name == supplier],
                 "third_party": [
@@ -444,6 +590,9 @@ def _shown(
             for supplier in made.suppliers
         ],
     }
+    if made.total is None and made.totals:
+        shown["totals"] = dict(made.totals)
+    return shown
 
 
 def _status(answers: Sequence[_Answers], plans: Sequence[_Plan]) -> Status:

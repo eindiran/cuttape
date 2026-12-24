@@ -101,11 +101,16 @@ def plan(document: Mapping[str, Any]) -> Iterator[str]:
         orders = made["orders"]
         names = " + ".join(SUPPLIERS[o["supplier"]].client.label for o in orders)
         missing = f", without {', '.join(made['missing'])}" if made["missing"] else ", all parts"
-        yield f"{names}: {_amount(made['total'], currency)}{missing}"
+        if made["total"] is None and (totals := made.get("totals")):
+            total = " + ".join(_amount(amount, code) for code, amount in totals.items())
+        else:
+            total = _amount(made["total"], made.get("currency", currency))
+        yield f"{names}: {total}{missing}"
         for order in orders if len(orders) > 1 else ():
+            order_currency = order.get("currency", currency)
             yield (
                 f"  {SUPPLIERS[order['supplier']].client.label} "
-                f"{_amount(order['total'], currency)}: {', '.join(order['part_numbers'])}"
+                f"{_amount(order['total'], order_currency)}: {', '.join(order['part_numbers'])}"
             )
         if third_party := [number for o in orders for number in o["third_party"]]:
             yield f"  shipped separately by third-party sellers: {', '.join(third_party)}"
@@ -115,7 +120,7 @@ def plan(document: Mapping[str, Any]) -> Iterator[str]:
         yield f"{part['quantity']} x {part['part_number']}"
         yield from (f"  note: {note}" for note in part["notes"])
         for option in part["options"]:
-            yield from _option(option, currency)
+            yield from _option(option, option.get("currency", currency))
         for none in part["unavailable"]:
             yield f"  {SUPPLIERS[none['supplier']].client.label}: {none['reason']}"
 
