@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import cuttape
-from cuttape import transport
+from cuttape import suppliers, transport
 from cuttape.config import Config
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits, RateLimiter
@@ -57,6 +57,7 @@ def test_every_request_this_program_can_make() -> None:
         for e in sys.modules[entry.client.__module__].Api
     }
     mouser, lcsc = "https://api.mouser.com/api/v1", "https://api.lcsc.com/rest/api/agent"
+    mcmaster = "https://api.mcmaster.com/v1"
     digikey = "https://api.digikey.com/products/v4/search"
     assert made == {
         ("read", "POST", "https://api.digikey.com/v1/oauth2/token"),
@@ -81,6 +82,14 @@ def test_every_request_this_program_can_make() -> None:
         ("read", "GET", f"{lcsc}/order/management/v1/search"),
         ("read", "GET", f"{lcsc}/order/management/v1/search/detail"),
         ("read", "GET", "https://www.automationdirect.com/rest/v1/products/{number}"),
+        ("read", "POST", f"{mcmaster}/login"),
+        ("read", "GET", f"{mcmaster}/products/{{number}}"),
+        ("read", "GET", f"{mcmaster}/products/{{number}}/price"),
+        ("read", "GET", f"{mcmaster}/cad/{{path}}"),
+        ("read", "GET", f"{mcmaster}/datasheets/{{path}}"),
+        ("read", "GET", f"{mcmaster}/images/{{path}}"),
+        ("account", "PUT", f"{mcmaster}/products"),
+        ("account", "DELETE", f"{mcmaster}/products"),
     }
 
 
@@ -241,6 +250,11 @@ def test_limits_hold_for_processes_at_the_same_time(tmp_path: Path) -> None:
     running = [subprocess.Popen([sys.executable, "-c", code, str(path)]) for _ in range(4)]
     assert [p.wait() for p in running] == [0] * 4
     assert len(json.loads(path.read_text())["calls"]) == 160
+
+
+def test_mcmaster_is_connected_with_its_certificate(config: Config) -> None:
+    with pytest.raises(SupplierError, match=r"mcmaster_certificate\.pem"):
+        suppliers.connect(config, "mcmaster").part("4936K451")
 
 
 def test_day_limit(tmp_path: Path, clock: Clock) -> None:

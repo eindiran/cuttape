@@ -51,6 +51,8 @@ _LONG_SECRET_CHARS = 16
 _QUOTA_BLOCK_S = 3600.0
 # The longest it is believed when one came: the quota is daily.
 _MAX_QUOTA_BLOCK_S = 86400.0
+# Where `Transport.call` puts an answer that is a JSON array.
+ARRAY_KEY = "items"
 
 
 class Effect(StrEnum):
@@ -59,7 +61,7 @@ class Effect(StrEnum):
     """
 
     READ = "read"
-    # A cart or a list. Costs nothing and can be undone.
+    # A cart or a subscription list. Costs nothing and can be undone.
     ACCOUNT = "account"
 
 
@@ -67,7 +69,8 @@ class Endpoint(Enum):
     """
     Base of each supplier's list of requests: method, URL and effect.
 
-    A URL can have one `{number}`, which is escaped into a single path segment.
+    A URL can have one `{number}`, which is escaped into a single path segment, or one
+    `{path}`, for file paths that the supplier itself gave.
     """
 
     @property
@@ -84,17 +87,24 @@ class Endpoint(Enum):
         """
         return self.value[2]
 
-    def url(self, *, number: str | None = None) -> str:
+    def url(self, *, number: str | None = None, path: str | None = None) -> str:
         """
         The URL with the placeholder filled in.
         """
         template: str = self.value[1]
-        if ("{number}" in template) != (number is not None):
+        if ("{number}" in template) != (number is not None) or ("{path}" in template) != (
+            path is not None
+        ):
             raise ValueError(f"{self.name}: the arguments do not fit {template}")
         if number is not None:
             if number in {"", ".", ".."}:
                 raise SupplierError(Code.INVALID_QUERY, "not a part number")
             return template.replace("{number}", urllib.parse.quote(number, safe=""))
+        if path is not None:
+            quoted = urllib.parse.quote(path, safe="%/@!$&'()*+,;=:~")
+            if not path or ".." in urllib.parse.unquote(path).split("/"):
+                raise SupplierError(Code.BAD_RESPONSE, "the supplier gave an unusable file path")
+            return template.replace("{path}", quoted)
         return template
 
 
@@ -155,13 +165,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def urllib_send(request: Request) -> Response:
+def urllib_send(request: Request, context: ssl.SSLContext | None = None) -> Response:
     """
-    Send one request.
+    Send one request. `context` can hold a client certificate.
 
     Raises `UnreachableError` when no complete answer came.
     """
-    return _exchange(request)
+    return _exchange(request, urllib.request.HTTPSHandler(context=context))
 
 
 def _exchange(request: Request, *handlers: urllib.request.BaseHandler) -> Response:
@@ -402,12 +412,14 @@ class Transport:
 
     def call(self, endpoint: Endpoint, classify: Classify, **request: Any) -> dict[str, Any]:
         """
-        The JSON object an endpoint answers with.
+        The JSON object an endpoint answers with. An array comes as its `ARRAY_KEY`.
 
         Takes the arguments of `fetch` and raises what it raises.
         """
         response = self.fetch(endpoint, classify, **request)
         document = _scrubbed(response.json(), request.get("secrets", ()))
+        if isinstance(document, list):
+            return {ARRAY_KEY: document}
         if not isinstance(document, dict):
             message = f"HTTP {response.status} without the expected JSON"
             if endpoint.effect is not Effect.READ:
@@ -422,6 +434,7 @@ class Transport:
         *,
         secrets: Sequence[str] = (),
         number: str | None = None,
+        path: str | None = None,
         query: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
         body: bytes | None = None,
@@ -436,7 +449,7 @@ class Transport:
             raise SupplierError(
                 Code.NOT_ALLOWED, f"this client may not make {endpoint.effect} calls"
             )
-        url = endpoint.url(number=number)
+        url = endpoint.url(number=number, path=path)
         if query:
             url = f"{url}?{urllib.parse.urlencode(query)}"
         sent = {"Accept": "application/json", "User-Agent": "cuttape", **(headers or {})}

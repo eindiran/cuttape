@@ -168,6 +168,15 @@ def _download(args: argparse.Namespace, config: Config, connect: Connect) -> dic
     }
 
 
+def _subscribe(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
+    client = suppliers.need(_one(args, config, connect, Effect.ACCOUNT), "subscriptions")
+    if args.command == "subscribe":
+        client.subscribe(args.query)
+    else:
+        client.unsubscribe(args.query)
+    return {"status": _OK, "supplier": client.name, "number": args.query}
+
+
 def _cart_new(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
     client = _one(args, config, connect, Effect.ACCOUNT)
     return _cart(client, orders.create_cart(client, args.lines))
@@ -251,6 +260,10 @@ def _one(
 
 def _logged_in(document: dict[str, Any]) -> Iterator[str]:
     yield "logged in" if document["logged_in"] else "the login on this machine is forgotten"
+
+
+def _subscribed(document: dict[str, Any]) -> Iterator[str]:
+    yield f"done: {document['number']}"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -388,6 +401,14 @@ def _parser() -> argparse.ArgumentParser:
         "--directory", "-d", type=Path, default=Path(), help="default: the current directory"
     )
     download.add_argument("--replace", action="store_true", help="overwrite existing files")
+
+    subscriptions = single("subscriptions", required=False, help_text="default: mcmaster")
+    subscriptions.set_defaults(supplier="mcmaster")
+    for name, about in (
+        ("subscribe", "add a part to the account's McMaster-Carr list, which its API needs"),
+        ("unsubscribe", "take a part off the account's McMaster-Carr list"),
+    ):
+        add(commands, name, about, _subscribe, _subscribed, subscriptions, number)
 
     _add_login(commands, add, single)
     _add_orders(commands, add, single)

@@ -84,6 +84,25 @@ class HasRelated(Protocol):
 
 
 @runtime_checkable
+class HasSubscriptions(Protocol):
+    """
+    Shows only parts that the account has subscribed to.
+    """
+
+    def subscribe(self, number: str) -> None:
+        """
+        Add a part to the account's list.
+        """
+        ...
+
+    def unsubscribe(self, number: str) -> None:
+        """
+        Take a part off the account's list.
+        """
+        ...
+
+
+@runtime_checkable
 class HasCart(Protocol):
     """
     Can put parts into a cart, which a person can then check out on the website.

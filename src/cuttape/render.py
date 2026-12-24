@@ -55,7 +55,7 @@ def lookup(document: Mapping[str, Any]) -> Iterator[str]:
 
 def _part(part: Mapping[str, Any], currency: str | None) -> Iterator[str]:
     lead = part["lead_time_days"]
-    # Some data has no manufacturer's number.
+    # McMaster-Carr does not give the manufacturer's number.
     numbers = [part["manufacturer_part_number"]]
     numbers += [offer["supplier_part_number"] for offer in part["offers"]]
     number = next(filter(None, numbers), None)
