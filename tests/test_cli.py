@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from conftest import Build
 from cuttape import cli
 from cuttape.config import Config
 from cuttape.errors import ConfigError
@@ -28,7 +29,7 @@ Run = Callable[..., tuple[int, dict[str, Any]]]
 
 @pytest.fixture
 def run(
-    build: Callable[[Config], Any],
+    build: Build,
     config: Config,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -78,7 +79,7 @@ def test_unusable_state_directory_is_a_failure(run: Run, config: Config, tmp_pat
 
 def test_text(
     web: FakeWeb,
-    build: Callable[[Config], Any],
+    build: Build,
     config: Config,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

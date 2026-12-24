@@ -6,16 +6,15 @@ import dataclasses
 import json
 import stat
 import urllib.parse
-from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from cuttape.config import Config, DigiKeySettings
-from cuttape.digikey import DigiKey
-from cuttape.errors import Code, DistributorError
+from conftest import Build
+from cuttape.config import Config
+from cuttape.errors import Code, SupplierError
+from cuttape.suppliers.digikey import DigiKey
 from fakes import (
-    ACCOUNT_ID,
     CLIENT_ID,
     CLIENT_SECRET,
     DK_DETAILS_PATH,
@@ -32,8 +31,6 @@ from fakes import (
     without,
 )
 
-Build = Callable[[Config], DigiKey]
-
 
 def test_token_request_and_product_headers(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(DK_DETAILS_PATH, dk_details())
@@ -48,7 +45,6 @@ def test_token_request_and_product_headers(web: FakeWeb, digikey: DigiKey) -> No
     assert details.method == "GET"
     assert details.headers["Authorization"] == "Bearer token-1"
     assert details.headers["X-DIGIKEY-Client-Id"] == CLIENT_ID
-    assert details.headers["X-DIGIKEY-Account-Id"] == ACCOUNT_ID
     assert details.headers["X-DIGIKEY-Locale-Currency"] == "USD"
 
 
@@ -95,7 +91,7 @@ def test_401_renews_the_token_and_retries_once(web: FakeWeb, digikey: DigiKey) -
 def test_second_401_is_an_auth_failure(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(TOKEN_PATH, token("token-1"), token("token-2"))
     web.on(DK_DETAILS_PATH, dk_error(401, "not subscribed"))
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         digikey.part("REG1117-33")
     assert failure.value.code is Code.AUTH
     assert len(web.sent_to(DK_DETAILS_PATH)) == 2
@@ -103,7 +99,7 @@ def test_second_401_is_an_auth_failure(web: FakeWeb, digikey: DigiKey) -> None:
 
 def test_refused_credentials_are_not_retried(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(TOKEN_PATH, dk_error(401, "Invalid client"))
-    with pytest.raises(DistributorError, match="client ID and secret") as failure:
+    with pytest.raises(SupplierError, match="client ID and secret") as failure:
         digikey.part("REG1117-33")
     assert failure.value.code is Code.AUTH
     assert len(web.requests) == 1
@@ -273,7 +269,7 @@ def test_a_number_of_only_punctuation_matches_nothing(web: FakeWeb, digikey: Dig
 
 def test_a_query_too_long_for_digikey_is_not_sent(web: FakeWeb, digikey: DigiKey) -> None:
     for ask in (digikey.part, lambda q: digikey.search(q, 1, in_stock=False)):
-        with pytest.raises(DistributorError) as failure:
+        with pytest.raises(SupplierError) as failure:
             ask("A" * 251)
         assert failure.value.code is Code.INVALID_QUERY
     assert web.requests == []
@@ -295,18 +291,12 @@ def test_details_of_another_part_are_not_returned(web: FakeWeb, digikey: DigiKey
     assert digikey.part("REG1117-33").parts == []
 
 
-def test_refused_details_without_account_id_use_keyword_search(
-    web: FakeWeb, build: Build, config: Config
-) -> None:
-    web.on(DK_DETAILS_PATH, dk_error(400, "Account ID is missing"))
-    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product()))
-    without = dataclasses.replace(config, digikey=DigiKeySettings())
-    matches = build(without).part("REG1117-33")
-    assert len(matches.parts) == 1
-    assert "account_id" in matches.notes[0]
-    with pytest.raises(DistributorError) as failure:
-        build(config).part("REG1117-33")
+def test_refused_details_are_a_failure(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(DK_DETAILS_PATH, dk_error(400, "Bad request"))
+    with pytest.raises(SupplierError) as failure:
+        digikey.part("REG1117-33")
     assert failure.value.code is Code.REJECTED
+    assert web.sent_to(DK_KEYWORD_PATH) == []
 
 
 def test_search_request_and_order(web: FakeWeb, digikey: DigiKey) -> None:
@@ -327,49 +317,14 @@ def test_search_request_and_order(web: FakeWeb, digikey: DigiKey) -> None:
     assert matches.total_matches == 6463
 
 
-def test_search_says_when_matches_are_left_out(web: FakeWeb, digikey: DigiKey) -> None:
-    other = dk_product(ManufacturerProductNumber="OTHER")
-    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), other))
-    (note,) = digikey.search("x", 1, in_stock=False).notes
-    assert "1 of 6463" in note
-    assert "Add words" in note
-    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), other, total=2))
-    (note,) = digikey.search("x", 1, in_stock=False).notes
-    assert "1 of 2" in note
-    assert "limit to 2" in note
-    assert "Add words" not in note
-    assert digikey.search("x", 2, in_stock=False).notes == []
-
-
-def test_empty_search_says_what_to_try(web: FakeWeb, digikey: DigiKey) -> None:
+def test_empty_search_counts_zero_matches(web: FakeWeb, digikey: DigiKey) -> None:
     # DigiKey leaves the count out when nothing matches.
     web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
-    matches = digikey.search("GT2 belt 400mm", 5, in_stock=False)
-    assert matches.total_matches == 0
-    assert "fewer words" in matches.notes[0]
-
-
-def test_empty_in_stock_search_suggests_dropping_the_filter(web: FakeWeb, digikey: DigiKey) -> None:
-    web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
-    (note,) = digikey.search("TPHR6503PL1,LQ", 5, in_stock=True).notes
-    assert "without the in-stock filter" in note
-    assert "fewer words" not in note
-    sold_out = without(dk_product(ProductVariations=[dk_offer("1-ND", 0)]), "QuantityAvailable")
-    web.on(DK_KEYWORD_PATH, dk_keyword(sold_out, total=1))
-    matches = digikey.search("REG1117-33", 5, in_stock=True)
-    assert matches.parts == []
-    assert "sold out" in matches.notes[0]
-
-
-def test_an_unknown_part_number_suggests_a_search(web: FakeWeb, digikey: DigiKey) -> None:
-    web.on(DK_DETAILS_PATH, dk_error(404, "Requested Product Not Found"))
-    web.on(DK_KEYWORD_PATH, dk_keyword(total=None))
-    (note,) = digikey.part("NOSUCHPART").notes
-    assert "search_parts" in note
+    assert digikey.search("GT2 belt 400mm", 5, in_stock=False).total_matches == 0
 
 
 def test_answer_without_products_is_a_failure(web: FakeWeb, digikey: DigiKey) -> None:
     web.on(DK_KEYWORD_PATH, dk_error(200, "surprise"))
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         digikey.search("x", 1, in_stock=False)
     assert failure.value.code is Code.BAD_RESPONSE

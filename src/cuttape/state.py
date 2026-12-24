@@ -1,9 +1,9 @@
 """
-What outlives one run: the times of recent API calls and the DigiKey token.
+What outlives one run: the times of recent API calls and the access tokens.
 
 Every CLI run is its own process, so the limits can only be kept through a file. A call
-counts for 24 hours after it was made, since DigiKey does not document when its day
-starts. No part data is stored.
+counts for 24 hours after it was made, since suppliers do not document when their
+day starts. No part data is stored.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from cuttape.errors import Code, DistributorError
+from cuttape.errors import Code, SupplierError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -31,7 +31,7 @@ MAX_WAIT_S = 10.0
 @dataclass(frozen=True)
 class Limits:
     """
-    Calls DigiKey allows.
+    Calls a supplier allows.
     """
 
     per_minute: int
@@ -64,9 +64,20 @@ def write_private_json(path: Path, document: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
+@contextlib.contextmanager
+def locked(path: Path) -> Generator[None]:
+    """
+    Keeps other processes out of the block. The lock file is kept beside `path`.
+    """
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 class RateLimiter:
     """
-    Counts the calls across processes.
+    Counts one supplier's calls across processes.
     """
 
     def __init__(
@@ -78,7 +89,7 @@ class RateLimiter:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """
-        `path` holds the call times. The lock file is kept beside it.
+        `path` holds the call times.
         """
         self._path = path
         self._limits = limits
@@ -90,9 +101,7 @@ class RateLimiter:
         """
         The state, written back on leaving the block.
         """
-        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with self._path.with_suffix(".lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with locked(self._path):
             state = read_private_json(self._path)
             calls = state.get("calls")
             now = self._now()
@@ -110,7 +119,7 @@ class RateLimiter:
         """
         Count one call, first sleeping up to `MAX_WAIT_S` when the minute is used up.
 
-        Raises `DistributorError` when the wait would be longer or the day is used up.
+        Raises `SupplierError` when the wait would be longer or the day is used up.
         """
         waited = 0.0
         while True:
@@ -118,7 +127,7 @@ class RateLimiter:
             if wait is None:
                 return
             if waited + wait > MAX_WAIT_S:
-                raise DistributorError(
+                raise SupplierError(
                     Code.RATE_LIMITED, "the calls allowed per minute are used up", wait
                 )
             self._sleep(wait)
@@ -131,11 +140,11 @@ class RateLimiter:
         with self._locked() as state:
             now, calls = self._now(), state["calls"]
             if now < state["blocked_until"]:
-                raise DistributorError(
+                raise SupplierError(
                     Code.DAILY_QUOTA, "the daily quota is used up", state["blocked_until"] - now
                 )
             if len(calls) >= self._limits.per_day:
-                raise DistributorError(
+                raise SupplierError(
                     Code.DAILY_QUOTA,
                     f"{self._limits.per_day} calls were made in the last 24 hours",
                     calls[-self._limits.per_day] + _DAY_S - now,
@@ -148,7 +157,7 @@ class RateLimiter:
 
     def block(self, seconds: float) -> None:
         """
-        Refuse calls for `seconds`, after DigiKey said the daily quota is used up.
+        Refuse calls for `seconds`, after the supplier said the daily quota is used up.
         """
         with self._locked() as state:
             state["blocked_until"] = self._now() + seconds

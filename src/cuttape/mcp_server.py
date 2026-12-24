@@ -15,7 +15,7 @@ from pydantic import Field
 from cuttape import lookup
 
 if TYPE_CHECKING:
-    from cuttape.digikey import DigiKey
+    from cuttape.suppliers.digikey import DigiKey
 
 _INSTRUCTIONS = """\
 Looks up electronic and mechanical parts at DigiKey. Nothing can be ordered or changed.

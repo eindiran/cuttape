@@ -1,12 +1,12 @@
 """
-The only module that opens connections, and only to the URLs `Endpoint` lists.
+The only module that opens connections.
 
-Callers name an endpoint and never pass a URL, so an address outside the list cannot be
-requested. None of the endpoints changes anything at DigiKey. Its keyword search is an HTTP
-POST, so the method says nothing about that.
+A supplier's API is called through an `Endpoint`, which fixes the method and the address, and
+says what the call can do: `Effect`. A `Transport` is made for certain effects and refuses the
+others, so a client made for lookups cannot change an account.
 
-No URL and no text of a library exception goes into an error message, and what DigiKey
-answers is redacted first.
+No URL and no text of a library exception goes into an error message, and what a supplier
+answers is redacted first, since it can repeat a key.
 """
 
 from __future__ import annotations
@@ -19,15 +19,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, StrEnum
 from http import HTTPStatus
 from typing import IO, TYPE_CHECKING, Any, Protocol, override
 
-from cuttape.errors import Code, DistributorError
+from cuttape.errors import Code, SupplierError
 from cuttape.state import MAX_WAIT_S
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
     from email.message import Message
 
     from cuttape.state import RateLimiter
@@ -37,38 +37,58 @@ _ATTEMPTS = 3
 # No retry starts this long after the first attempt (seconds). With the timeout, a lookup
 # that gets no answer fails after about 20 s.
 _RETRY_WINDOW_S = 15.0
-_MAX_BODY_BYTES = 20_000_000
+_MAX_BODY_BYTES = 100_000_000
 _MAX_MESSAGE_CHARS = 300
+_LONG_SECRET_CHARS = 16
 # How long an exhausted daily quota is believed when no Retry-After came (seconds).
 _QUOTA_BLOCK_S = 3600.0
 # The longest it is believed when one came: the quota is daily.
 _MAX_QUOTA_BLOCK_S = 86400.0
 
 
+class Effect(StrEnum):
+    """
+    What a call can change at the supplier.
+    """
+
+    READ = "read"
+    # Costs nothing and can be undone, such as filling a cart.
+    ACCOUNT = "account"
+
+
 class Endpoint(Enum):
     """
-    Every request this program can make: method and URL.
+    Base of each supplier's list of requests: method, URL and effect.
+
+    A URL can have one `{number}`, which is escaped into a single path segment.
     """
 
-    DIGIKEY_TOKEN = ("POST", "https://api.digikey.com/v1/oauth2/token")
-    DIGIKEY_KEYWORD = ("POST", "https://api.digikey.com/products/v4/search/keyword")
-    DIGIKEY_DETAILS = (
-        "GET",
-        "https://api.digikey.com/products/v4/search/{number}/productdetails",
-    )
+    @property
+    def method(self) -> str:
+        """
+        The HTTP method.
+        """
+        return self.value[0]
 
-    def url(self, number: str | None) -> str:
+    @property
+    def effect(self) -> Effect:
         """
-        The URL, with `number` escaped into the one path segment that takes it.
+        What the call can change.
         """
-        template = self.value[1]
+        return self.value[2]
+
+    def url(self, *, number: str | None = None) -> str:
+        """
+        The URL with the placeholder filled in.
+        """
+        template: str = self.value[1]
         if ("{number}" in template) != (number is not None):
-            raise ValueError(f"{self.name}: a part number belongs to DIGIKEY_DETAILS only")
-        if number is None:
-            return template
-        if number in {"", ".", ".."}:
-            raise DistributorError(Code.INVALID_QUERY, "not a part number")
-        return template.replace("{number}", urllib.parse.quote(number, safe=""))
+            raise ValueError(f"{self.name}: the arguments do not fit {template}")
+        if number is not None:
+            if number in {"", ".", ".."}:
+                raise SupplierError(Code.INVALID_QUERY, "not a part number")
+            return template.replace("{number}", urllib.parse.quote(number, safe=""))
+        return template
 
 
 @dataclass(frozen=True)
@@ -86,7 +106,7 @@ class Request:
 @dataclass(frozen=True)
 class Response:
     """
-    An HTTP answer of any status.
+    An HTTP answer of any status. Header names are in lower case.
     """
 
     status: int
@@ -130,9 +150,15 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def urllib_send(request: Request) -> Response:
     """
-    Send one request. Raises `UnreachableError` when no complete answer came.
+    Send one request.
+
+    Raises `UnreachableError` when no complete answer came.
     """
-    opener = urllib.request.build_opener(_NoRedirect)
+    return _exchange(request)
+
+
+def _exchange(request: Request, *handlers: urllib.request.BaseHandler) -> Response:
+    opener = urllib.request.build_opener(_NoRedirect, *handlers)
     try:
         outgoing = urllib.request.Request(
             request.url, request.body, dict(request.headers), method=request.method
@@ -143,10 +169,17 @@ def urllib_send(request: Request) -> Response:
             answer = e
         with answer:
             headers = {k.lower(): v for k, v in answer.headers.items()}
-            return Response(answer.status or 0, headers, answer.read(_MAX_BODY_BYTES))
+            body = answer.read(_MAX_BODY_BYTES + 1)
+            if len(body) > _MAX_BODY_BYTES:
+                raise UnreachableError(f"more than {_MAX_BODY_BYTES // 1_000_000} MB")
+            return Response(answer.status or 0, headers, body)
     except (OSError, ValueError, http.client.HTTPException) as e:
         # Such an exception can quote the URL, so neither its text nor the cause is kept.
-        raise UnreachableError(type(e).__name__) from None
+        # The name of the inner error tells a refused connection from a failed certificate.
+        inner = getattr(e, "reason", None)
+        raise UnreachableError(
+            type(inner if isinstance(inner, Exception) else e).__name__
+        ) from None
 
 
 class Classify(Protocol):
@@ -154,7 +187,7 @@ class Classify(Protocol):
     Reads an answer: the failure it reports, or None for a good one.
     """
 
-    def __call__(self, response: Response, retry_after_s: float | None) -> DistributorError | None:
+    def __call__(self, response: Response, retry_after_s: float | None) -> SupplierError | None:
         """
         `retry_after_s` is the answer's Retry-After header.
         """
@@ -169,6 +202,36 @@ def redact(text: str, secrets: Sequence[str]) -> str:
         for form in {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}:
             text = text.replace(form, "<redacted>")
     return " ".join(text.split())[:_MAX_MESSAGE_CHARS]
+
+
+def _scrubbed(value: Any, secrets: Sequence[str]) -> Any:
+    """
+    A decoded answer without the secrets, since error texts deep inside it are shown too.
+    Only long ones are looked for: a short one could be an ordinary word of the data.
+    """
+    if isinstance(value, dict):
+        return {key: _scrubbed(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrubbed(item, secrets) for item in value]
+    if not isinstance(value, str):
+        return value
+    for secret in secrets:
+        if len(secret) >= _LONG_SECRET_CHARS:
+            for form in {
+                secret,
+                urllib.parse.quote(secret, safe=""),
+                urllib.parse.quote_plus(secret),
+            }:
+                value = value.replace(form, "<redacted>")
+    return value
+
+
+def _uncertain(message: str) -> SupplierError:
+    return SupplierError(
+        Code.UNCERTAIN,
+        f"{message}. It is not known whether the change was made: check the account before "
+        "trying again",
+    )
 
 
 def retry_after_s(headers: Mapping[str, str], now: float) -> float | None:
@@ -186,11 +249,12 @@ def retry_after_s(headers: Mapping[str, str], now: float) -> float | None:
 
 class Transport:
     """
-    Sends requests within the rate limits and retries what can pass.
+    Sends one supplier's requests within its rate limits and retries what can pass.
 
-    Server errors, lost connections and short rate limits are retried, `_ATTEMPTS` calls
-    in all within `_RETRY_WINDOW_S`. An exhausted daily quota is not, and further calls are
-    refused until it ends.
+    Reads that meet a server error, a lost connection or a short rate limit are retried,
+    `_ATTEMPTS` calls in all within `_RETRY_WINDOW_S`. Calls with another effect are sent
+    once: when their answer is lost, nobody knows whether they took effect. An exhausted
+    daily quota is not retried, and further calls are refused until it ends.
     """
 
     def __init__(
@@ -198,74 +262,101 @@ class Transport:
         limiter: RateLimiter,
         send: Callable[[Request], Response] = urllib_send,
         *,
+        allow: Collection[Effect] = (Effect.READ,),
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.time,
     ) -> None:
         """
-        `send` makes one HTTP exchange; tests pass a fake.
+        `allow` lists the effects this client may have. `send` makes one HTTP exchange.
         """
         self._limiter = limiter
         self._send = send
+        self._allow = frozenset(allow)
         self._sleep = sleep
         self._now = now
 
-    def call(  # noqa: PLR0913 - the parts of a request
+    def call(self, endpoint: Endpoint, classify: Classify, **request: Any) -> dict[str, Any]:
+        """
+        The JSON object an endpoint answers with.
+
+        Takes the arguments of `fetch` and raises what it raises.
+        """
+        response = self.fetch(endpoint, classify, **request)
+        document = _scrubbed(response.json(), request.get("secrets", ()))
+        if not isinstance(document, dict):
+            message = f"HTTP {response.status} without the expected JSON"
+            if endpoint.effect is not Effect.READ:
+                raise _uncertain(message)
+            raise SupplierError(Code.BAD_RESPONSE, message)
+        return document
+
+    def fetch(  # noqa: PLR0913 - the parts of a request
         self,
         endpoint: Endpoint,
         classify: Classify,
         *,
-        secrets: Sequence[str],
+        secrets: Sequence[str] = (),
         number: str | None = None,
+        query: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
         body: bytes | None = None,
-    ) -> dict[str, Any]:
+        counted: bool = True,
+    ) -> Response:
         """
-        The JSON object an endpoint answers with.
+        The successful answer of an endpoint. `counted` is False for calls outside the quota.
 
-        Raises `DistributorError`, whose message holds none of `secrets`.
+        Raises `SupplierError`, whose message holds none of `secrets`.
         """
-        url = endpoint.url(number)
+        if endpoint.effect not in self._allow:
+            raise SupplierError(
+                Code.NOT_ALLOWED, f"this client may not make {endpoint.effect} calls"
+            )
+        url = endpoint.url(number=number)
+        if query:
+            url = f"{url}?{urllib.parse.urlencode(query)}"
         sent = {"Accept": "application/json", "User-Agent": "cuttape", **(headers or {})}
-        request = Request(endpoint.value[0], url, sent, body)
+        request = Request(endpoint.method, url, sent, body)
         started = self._now()
         for attempt in range(1, _ATTEMPTS + 1):
-            # DigiKey's quota is for the Product Information API, which the token is not in.
-            if endpoint is not Endpoint.DIGIKEY_TOKEN:
+            if counted:
                 self._limiter.acquire()
             outcome = self._attempt(request, classify)
-            if isinstance(outcome, dict):
+            if isinstance(outcome, Response):
                 return outcome
+            message = redact(outcome.message, secrets)
+            lost = outcome.code in {Code.UNAVAILABLE, Code.BAD_RESPONSE}
+            if lost and endpoint.effect is not Effect.READ:
+                raise _uncertain(message)
             wait = self._wait_before_retry(outcome, attempt)
-            if wait is None or self._now() - started > _RETRY_WINDOW_S:
-                raise DistributorError(
-                    outcome.code, redact(outcome.message, secrets), outcome.retry_after_s
-                )
+            if (
+                wait is None
+                or endpoint.effect is not Effect.READ
+                or self._now() - started > _RETRY_WINDOW_S
+            ):
+                raise SupplierError(outcome.code, message, outcome.retry_after_s)
             self._sleep(wait)
         raise AssertionError("the last attempt returns or raises")
 
-    def _attempt(self, request: Request, classify: Classify) -> dict[str, Any] | DistributorError:
+    def _attempt(self, request: Request, classify: Classify) -> Response | SupplierError:
         try:
             response = self._send(request)
         except UnreachableError as e:
-            return DistributorError(Code.UNAVAILABLE, f"no answer ({e})")
+            return SupplierError(Code.UNAVAILABLE, f"no answer ({e})")
         wait = retry_after_s(response.headers, self._now())
         if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
-            return DistributorError(Code.UNAVAILABLE, f"HTTP {response.status}", wait)
+            return SupplierError(Code.UNAVAILABLE, f"HTTP {response.status}", wait)
         if failure := classify(response, wait):
             if failure.code is Code.DAILY_QUOTA:
                 self._limiter.block(
                     _QUOTA_BLOCK_S if wait is None else min(wait, _MAX_QUOTA_BLOCK_S)
                 )
             return failure
-        document = response.json()
-        if response.status != HTTPStatus.OK or not isinstance(document, dict):
-            return DistributorError(
-                Code.BAD_RESPONSE, f"HTTP {response.status} without the expected JSON"
-            )
-        return document
+        if response.status not in {HTTPStatus.OK, HTTPStatus.CREATED, HTTPStatus.NO_CONTENT}:
+            return SupplierError(Code.BAD_RESPONSE, f"HTTP {response.status} was not expected")
+        return response
 
     @staticmethod
-    def _wait_before_retry(failure: DistributorError, attempt: int) -> float | None:
+    def _wait_before_retry(failure: SupplierError, attempt: int) -> float | None:
         """
         Seconds until the next attempt, or None to give up.
         """

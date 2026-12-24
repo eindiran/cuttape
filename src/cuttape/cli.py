@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from cuttape.config import Config
-    from cuttape.digikey import DigiKey
+    from cuttape.suppliers.digikey import DigiKey
 
 _USAGE_EXIT = 2
 _EXIT = {Status.FOUND: 0, Status.NO_MATCH: 1, Status.FAILED: 3}

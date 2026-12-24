@@ -2,18 +2,29 @@
 Fixtures: a config with every credential, a fake web and a fake clock.
 """
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 import pytest
 
-from cuttape.config import Config, DigiKeySettings
-from cuttape.digikey import LIMITS, DigiKey
+from cuttape.config import Config
 from cuttape.state import RateLimiter
-from cuttape.transport import Transport
-from fakes import ACCOUNT_ID, CLIENT_ID, CLIENT_SECRET, Clock, FakeWeb, token
+from cuttape.suppliers.digikey import LIMITS, DigiKey
+from cuttape.transport import Effect, Transport
+from fakes import CLIENT_ID, CLIENT_SECRET, Clock, FakeWeb, token
 
-Build = Callable[[Config], DigiKey]
+Build = Callable[..., DigiKey]
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Keeps every test, and the commands it starts, from the user's keys.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    for name in [n for n in os.environ if n.startswith("CUTTAPE_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture
@@ -32,14 +43,12 @@ def web() -> FakeWeb:
 def config(tmp_path: Path) -> Config:
     directory = tmp_path / "config"
     directory.mkdir()
-    for name, value in (
-        ("digikey_client_id", CLIENT_ID),
-        ("digikey_client_secret", CLIENT_SECRET),
-    ):
+    credentials = {"digikey_client_id": CLIENT_ID, "digikey_client_secret": CLIENT_SECRET}
+    for name, value in credentials.items():
         path = directory / name
         path.write_text(f"{value}\n", encoding="utf-8")
         path.chmod(0o600)
-    return Config(directory, tmp_path / "state", DigiKeySettings(account_id=ACCOUNT_ID), {})
+    return Config(directory, tmp_path / "state", environ={})
 
 
 @pytest.fixture
@@ -48,10 +57,11 @@ def build(web: FakeWeb, clock: Clock) -> Build:
     `lookup.connect` over the fakes. Each call acts as a new process.
     """
 
-    def make(config: Config) -> DigiKey:
+    def make(config: Config, allow: Collection[Effect] = (Effect.READ,)) -> DigiKey:
         path = config.state_dir / "digikey_calls.json"
         limiter = RateLimiter(path, LIMITS, now=clock.now, sleep=clock.sleep)
-        return DigiKey(config, Transport(limiter, web, sleep=clock.sleep, now=clock.now), clock.now)
+        transport = Transport(limiter, web, allow=allow, sleep=clock.sleep, now=clock.now)
+        return DigiKey(config, transport, clock.now)
 
     return make
 

@@ -3,17 +3,18 @@
 Looks up electronic and mechanical parts at [DigiKey](https://www.digikey.com): stock,
 price breaks, minimum quantities, lead time, lifecycle, product page and datasheet. It is a
 command line tool and an [MCP](https://modelcontextprotocol.io) server for agents. It only
-reads: the [endpoints it can call](https://github.com/eindiran/cuttape/blob/master/src/cuttape/transport.py)
+reads: the [endpoints it can call](https://github.com/eindiran/cuttape/blob/master/src/cuttape/suppliers/digikey.py)
 are a fixed list without carts, orders, quotes, lists or accounts.
 
 ## Install
 
 ```bash
-uv tool install 'cuttape[mcp]'
+uv tool install --python '>=3.12' 'cuttape[mcp]'
 ```
 
-`pipx install 'cuttape[mcp]'` works too. The `mcp` extra is only for the MCP server. It needs
-Python 3.12 or newer, on macOS or Linux.
+`pipx install 'cuttape[mcp]'` works too. The `mcp` extra is only for the MCP server. cuttape
+needs Python 3.12 or newer, on macOS or Linux. Without `--python`, uv can pick an older one
+and fail.
 
 ## Keys
 
@@ -31,9 +32,8 @@ The files must be readable by their owner only:
 mkdir -p ~/.config/cuttape && touch ~/.config/cuttape/{digikey_client_id,digikey_client_secret} && chmod 600 ~/.config/cuttape/digikey_*
 ```
 
-`~/.config/cuttape/config.toml` is optional. It sets the locale and currency, and a DigiKey
-account ID, which lookups work without although DigiKey's API spec calls it required. Its
-keys are listed in [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py).
+`~/.config/cuttape/config.toml` is optional. It sets the locale and currency. Its keys are
+listed in [config.py](https://github.com/eindiran/cuttape/blob/master/src/cuttape/config.py).
 
 ## Commands
 

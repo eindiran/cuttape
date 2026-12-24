@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from cuttape.config import Config, load_config
-from cuttape.errors import Code, ConfigError, DistributorError
+from cuttape.errors import Code, ConfigError, SupplierError
 from fakes import CLIENT_ID
 
 
@@ -20,14 +20,14 @@ def test_credential_from_file_or_environment(config: Config) -> None:
 
 def test_credential_file_others_can_read_is_refused(config: Config) -> None:
     (config.config_dir / "digikey_client_id").chmod(0o644)
-    with pytest.raises(DistributorError, match="chmod 600") as failure:
+    with pytest.raises(SupplierError, match="chmod 600") as failure:
         config.credential("digikey_client_id")
     assert failure.value.code is Code.NOT_CONFIGURED
 
 
 def test_malformed_credential_is_not_quoted(config: Config) -> None:
     (config.config_dir / "digikey_client_id").write_text("one\ntwo\n", encoding="utf-8")
-    with pytest.raises(DistributorError) as failure:
+    with pytest.raises(SupplierError) as failure:
         config.credential("digikey_client_id")
     assert "two" not in failure.value.message
 
@@ -35,9 +35,9 @@ def test_malformed_credential_is_not_quoted(config: Config) -> None:
 def test_config_file(tmp_path: Path) -> None:
     assert load_config(tmp_path, tmp_path).digikey.currency == "USD"
     path = tmp_path / "config.toml"
-    path.write_text('[digikey]\naccount_id = "12"\nsite = "DE"\n', encoding="utf-8")
+    path.write_text('[digikey]\nsite = "DE"\n', encoding="utf-8")
     settings = load_config(tmp_path, tmp_path).digikey
-    assert (settings.account_id, settings.site, settings.language) == ("12", "DE", "en")
+    assert (settings.site, settings.language) == ("DE", "en")
 
 
 @pytest.mark.parametrize(

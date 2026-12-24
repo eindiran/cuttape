@@ -5,7 +5,6 @@ Settings come from `~/.config/cuttape/config.toml`, every key of which is option
 
 ```toml
 [digikey]
-account_id = "1234567"   # only if DigiKey refuses product details without it
 site = "US"
 language = "en"
 currency = "USD"
@@ -24,14 +23,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from cuttape.errors import Code, ConfigError, DistributorError
+from cuttape.errors import Code, ConfigError, SupplierError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 CONFIG_DIR = Path("~/.config/cuttape")
 STATE_DIR = Path("~/.cache/cuttape")
-_DIGIKEY_KEYS = ("account_id", "site", "language", "currency")
+_DIGIKEY_KEYS = ("site", "language", "currency")
 
 
 @dataclass(frozen=True)
@@ -40,7 +39,6 @@ class DigiKeySettings:
     The `[digikey]` table. The locale decides currency, prices and which parts are sold.
     """
 
-    account_id: str | None = None
     site: str = "US"
     language: str = "en"
     currency: str = "USD"
@@ -61,7 +59,7 @@ class Config:
         """
         The credential `name`, such as `digikey_client_id`.
 
-        Raises `DistributorError` when it is missing or other users can read its file.
+        Raises `SupplierError` when it is missing or other users can read its file.
         """
         variable = f"CUTTAPE_{name.upper()}"
         if value := self.environ.get(variable, "").strip():
@@ -73,17 +71,17 @@ class Config:
         except FileNotFoundError:
             value, mode = "", 0
         except (OSError, UnicodeDecodeError) as e:
-            raise DistributorError(
+            raise SupplierError(
                 Code.NOT_CONFIGURED, f"cannot read {path}: {type(e).__name__}"
             ) from None
         if not value:
-            raise DistributorError(Code.NOT_CONFIGURED, f"no credential in {path} or ${variable}")
+            raise SupplierError(Code.NOT_CONFIGURED, f"no credential in {path} or ${variable}")
         if mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise DistributorError(
+            raise SupplierError(
                 Code.NOT_CONFIGURED, f"other users can access {path}: run chmod 600 on it"
             )
         if not value.isascii() or not value.isprintable() or " " in value:
-            raise DistributorError(Code.NOT_CONFIGURED, f"{path} must hold one line with the key")
+            raise SupplierError(Code.NOT_CONFIGURED, f"{path} must hold one line with the key")
         return value
 
 
