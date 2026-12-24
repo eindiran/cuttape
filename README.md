@@ -33,7 +33,7 @@ is no cuttape server: a key is sent from your machine to the supplier's API only
 `~/.config/cuttape/`, with mode 600, or in an environment variable such as
 `CUTTAPE_MOUSER_API_KEY`. Do not paste keys into an agent's chat.
 
-| Files | Where they come from |
+| Files | - |
 | --- | --- |
 | `digikey_client_id`, `digikey_client_secret` | A production app with [Product Information V4](https://developer.digikey.com/products/product-information-v4), under Organizations on developer.digikey.com. Add Order Status, MyLists and Barcode to it if you want them, with the callback `https://localhost`. MyLists and Barcode also need `cuttape login` |
 | `mouser_api_key` | A [Search API](https://www.mouser.com/en/api-search/) key |
@@ -49,7 +49,7 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 
 ## Commands
 
-| Command | Does |
+| Command | - |
 | --- | --- |
 | `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock`, `--parameters` |
 | `cuttape part NUMBER` | Looks up one manufacturer or supplier number. `--manufacturer NAME` |
