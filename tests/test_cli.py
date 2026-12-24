@@ -3,6 +3,7 @@ The command line: exit statuses, JSON, text, and several suppliers at once.
 """
 
 import dataclasses
+import io
 import json
 import os
 import subprocess
@@ -31,7 +32,7 @@ from fakes import (
     dk_product,
 )
 from test_automationdirect import FILLER
-from test_digikey_account import sales_order
+from test_digikey_account import LABEL, list_part, sales_order, user_token
 from test_mouser import found, product
 
 MOUSER = "/search/partnumber"
@@ -421,6 +422,58 @@ def test_a_key_that_others_can_read_is_no_missing_key(
     assert "run chmod 600 on it" in out
 
 
+def test_login(web: FakeWeb, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _: "s")
+    monkeypatch.setattr("sys.stdin", io.StringIO("https://localhost/?code=c&state=s\n"))
+    terminal = io.StringIO()
+    monkeypatch.setattr(terminal, "isatty", lambda: True)
+    monkeypatch.setattr("sys.stderr", terminal)
+    opened: list[str] = []
+    monkeypatch.setattr(cli.webbrowser, "open", lambda address: opened.append(address) or True)
+    web.on("/v1/oauth2/token", user_token())
+    code, document = run("login", "--json")
+    assert (code, document["logged_in"]) == (0, True)
+    assert "in the browser window that opened" in terminal.getvalue()
+    assert opened[0] in terminal.getvalue()
+    assert run("login", "--forget")[1] == "the login on this machine is forgotten\n"
+
+
+def test_a_digikey_list(web: FakeWeb, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    web.on("/v1/oauth2/token", user_token())
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _: "s")
+    monkeypatch.setattr("sys.stdin", io.StringIO("https://localhost/?code=c&state=s\n"))
+    run("login")
+    web.on("/mylists/v1/lists", answer("L-1"))
+    unknown = {"RequestedPartNumber": "NOPE", "Quantities": [], "Flags": {"IsMatched": False}}
+    web.on(
+        "/L-1/parts",
+        answer(["u-1"]),
+        answer({"PartsList": [list_part(10, 10)]}),
+        answer({"PartsList": [unknown]}),
+    )
+    code, out = run("cart", "new", "REG1117-33=10", "--from", "digikey")
+    assert code == 0
+    assert "cart L-1, total 5.00 USD" in out
+    assert "10 x 497-1-1-ND at 0.5 = 5.00 USD" in out
+    assert "next: Check the cart out on the supplier's website." in out
+    code, out = run("cart", "show", "L-1", "--from", "digikey")
+    assert code == 4
+    assert "problem: DigiKey found no such part" in out
+
+
+def test_barcode_from_a_scanner(web: FakeWeb, run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    web.on("/v1/oauth2/token", user_token())
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _: "s")
+    monkeypatch.setattr("sys.stdin", io.StringIO("https://localhost/?code=c&state=s\n0012\n\n"))
+    run("login")
+    web.on("/ProductBarcodes/0012", answer({**LABEL, "SalesorderId": 7}))
+    code, out = run("barcode", "-")
+    assert code == 0
+    assert out == "10 x 497-1-1-ND  REG1117-33  Example Semi\n  IC REG\n  order: 7\n"
+    code, out = run("barcode", "-")
+    assert (code, "no barcode was given" in out) == (3, True)
+
+
 def test_order_list(web: FakeWeb, run: Run) -> None:
     web.on(
         "/orderstatus/v4/orders",
@@ -440,8 +493,8 @@ def test_order_list(web: FakeWeb, run: Run) -> None:
         ["search", " "],
         ["search", "x", "--limit", "51"],
         ["part", "x", "--from", "amazon"],
-        ["order", "status", "1"],
-        ["order", "status", "1", "--from", "automationdirect"],
+        ["cart", "new", "A=1"],
+        ["cart", "new", "A=1", "--from", "automationdirect"],
     ],
 )
 def test_bad_command_line(argv: list[str]) -> None:

@@ -83,6 +83,7 @@ def test_another_config_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         "[digikey]\nsite = 1",
         "suppliers = []",
         "disabled = 1",
+        "[digikey]\nredirect_uri = 'http://localhost'",
     ],
 )
 def test_bad_config_file(tmp_path: Path, content: str) -> None:

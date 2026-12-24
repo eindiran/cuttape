@@ -1,10 +1,11 @@
 """
-DigiKey's APIs for product information V4 and order status V4.
+DigiKey's APIs for product information V4, MyLists and order status V4.
 
 https://developer.digikey.com/products
 
-Both take the same client ID, and the app it belongs to has to be subscribed to each. The other
-APIs want a person to log in, and are not used.
+All take the same client ID, and the app it belongs to has to be subscribed to each. Product
+information and order status take a token for that ID alone. The others take one that a person
+gets by logging in. Its refresh token is used up by each renewal, which gives the next one.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from cuttape import model
 from cuttape.errors import Code, SupplierError
-from cuttape.state import Limits
+from cuttape.state import Limits, locked, read_private_json, write_private_json
 from cuttape.suppliers.base import (
     TokenCache,
     linked_files,
@@ -31,7 +32,7 @@ from cuttape.suppliers.base import (
 from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from cuttape.config import Config
     from cuttape.transport import Classify, Response, Transport
@@ -63,15 +64,31 @@ class Api(Endpoint):
     )
     MEDIA = ("GET", "https://api.digikey.com/products/v4/search/{number}/media", Effect.READ)
 
+    LIST_NEW = ("POST", "https://api.digikey.com/mylists/v1/lists", Effect.ACCOUNT)
+    LIST_ADD = ("POST", "https://api.digikey.com/mylists/v1/lists/{number}/parts", Effect.ACCOUNT)
+    LIST = ("GET", "https://api.digikey.com/mylists/v1/lists/{number}/parts", Effect.READ)
+    BARCODE = ("GET", "https://api.digikey.com/Barcoding/v3/ProductBarcodes/{number}", Effect.READ)
+    BARCODE_2D = (
+        "GET",
+        "https://api.digikey.com/Barcoding/v3/Product2DBarcodes/{number}",
+        Effect.READ,
+    )
     ORDER = ("GET", "https://api.digikey.com/orderstatus/v4/salesorder/{number}", Effect.READ)
     ORDERS = ("GET", "https://api.digikey.com/orderstatus/v4/orders", Effect.READ)
 
 
 # What an app has to be subscribed to for a request, besides product information.
 _SUBSCRIPTIONS = {
+    Api.LIST_NEW: "MyLists",
+    Api.LIST_ADD: "MyLists",
+    Api.LIST: "MyLists",
+    Api.BARCODE: "Barcode",
+    Api.BARCODE_2D: "Barcode",
     Api.ORDER: "Order Status",
     Api.ORDERS: "Order Status",
 }
+_NEED_LOGIN = {Api.LIST_NEW, Api.LIST_ADD, Api.LIST, Api.BARCODE, Api.BARCODE_2D}
+_LOGIN_URL = "https://api.digikey.com/v1/oauth2/authorize"
 # https://developer.digikey.com/documentation, "Rate Limits". cuttape counts all APIs together.
 LIMITS = Limits(per_minute=120, per_day=1000)
 _MAX_KEYWORD_CHARS = 250
@@ -84,6 +101,8 @@ _KEYWORD_AGE_H = 24
 _RENEW_EARLY_S = 60.0
 # The most orders one request returns.
 _MAX_ORDERS = 25
+# DigiKey takes the visible symbols of these two control characters in their place.
+_SEPARATORS = {"\x1d": "\N{SYMBOL FOR GROUP SEPARATOR}", "\x1e": "\N{SYMBOL FOR RECORD SEPARATOR}"}
 _DAY_S = 86400
 _MAX_LABEL_CHARS = 80
 _ASSOCIATIONS = {
@@ -93,6 +112,8 @@ _ASSOCIATIONS = {
     "Kits": "kit with it",
 }
 _SITE = "https://www.digikey.com"
+# Not documented: the address of a list in a browser.
+_LIST_URL = f"{_SITE}/en/mylists/list/"
 _MEDIA_KINDS = {
     "Datasheets": model.FileKind.DATASHEET,
     "Product Photos": model.FileKind.IMAGE,
@@ -160,6 +181,15 @@ def _classify_subscribed(name: str) -> Classify:
     return check
 
 
+def _classify_login(response: Response, retry_after_s: float | None) -> SupplierError | None:
+    failure = _classify_token(response, retry_after_s)
+    if failure and failure.code is Code.AUTH:
+        return SupplierError(
+            Code.AUTH, f"DigiKey refused the login: {_message(response)}. Run `cuttape login`"
+        )
+    return failure
+
+
 def _classify_token(response: Response, retry_after_s: float | None) -> SupplierError | None:
     if response.status == HTTPStatus.TOO_MANY_REQUESTS:
         return SupplierError(Code.RATE_LIMITED, _message(response), retry_after_s)
@@ -190,6 +220,13 @@ class DigiKey:
         self._tokens = TokenCache(
             config.state_dir / "digikey_token.json",
             self._login,
+            renew_early_s=_RENEW_EARLY_S,
+            now=now,
+        )
+        self._login_path = config.data_dir / "digikey_login.json"
+        self._user_tokens = TokenCache(
+            config.state_dir / "digikey_user_token.json",
+            self._renew,
             renew_early_s=_RENEW_EARLY_S,
             now=now,
         )
@@ -329,6 +366,68 @@ class DigiKey:
             parts=shown,
         )
 
+    def create_cart(self, lines: Sequence[tuple[str, int]]) -> model.Cart:
+        """
+        A new private list in MyLists with these part numbers and quantities. On the website a
+        person can put its parts into the cart.
+        """
+        name = f"cuttape {model.timestamp(self._now())}"
+        made = self._fetch(
+            Api.LIST_NEW,
+            {"ListName": name, "Source": "b2b", "ListSettings": {"Visibility": "Private"}},
+        )
+        list_id = model.text(made.json())
+        if not list_id:
+            raise SupplierError(
+                Code.UNCERTAIN,
+                f'DigiKey\'s answer has no list ID. Look for the list "{name}" in MyLists before '
+                "trying again",
+            )
+        parts = [
+            {"RequestedPartNumber": number, "Quantities": [{"Quantity": quantity}]}
+            for number, quantity in lines
+        ]
+        try:
+            self._fetch(Api.LIST_ADD, parts, number=list_id)
+            return self.cart(list_id)
+        except SupplierError as e:
+            raise SupplierError(
+                e.code,
+                f"the list {list_id} was made, but not filled or not shown: {e.message}",
+                e.retry_after_s,
+            ) from e
+
+    def cart(self, cart_id: str) -> model.Cart:
+        """
+        A list in MyLists as it is now, with current prices.
+        """
+        settings = self._config.digikey
+        answer = self._call(
+            Api.LIST,
+            number=cart_id,
+            query={
+                "countryIso": settings.site,
+                "currencyIso": settings.currency,
+                "languageIso": settings.language,
+            },
+        )
+        if not isinstance(answer.get("PartsList"), list):
+            raise SupplierError(Code.BAD_RESPONSE, "DigiKey's answer has no part list")
+        lines = [_list_line(p) for p in model.mappings(answer["PartsList"])]
+        totals = [line.total for line in lines]
+        count = model.count(answer.get("TotalParts"))
+        notes = ["This is a list in DigiKey's MyLists. Add its parts to the cart there."]
+        if count is not None and count > len(lines):
+            notes.append(f"Only {len(lines)} of its {count} lines are shown.")
+        return model.Cart(
+            cart_id=cart_id,
+            currency=settings.currency,
+            total=round(sum(t for t in totals if t is not None), 2) if None not in totals else None,
+            lines=lines,
+            url=f"{_LIST_URL}{urllib.parse.quote(cart_id, safe='')}",
+            notes=notes,
+        )
+
     def order(self, order_id: str) -> model.OrderState:
         """
         An order by its sales order number, which is the one DigiKey shows to customers.
@@ -390,19 +489,30 @@ class DigiKey:
         """
         The JSON object of an answer. `request` has arguments of `Transport.call`.
         """
+        return self._authorized(self._transport.call, endpoint, request)
+
+    def _fetch(self, endpoint: Api, body: Any, **request: Any) -> Response:
+        """
+        The answer to a JSON body.
+        """
+        request["body"] = json.dumps(body).encode()
+        return self._authorized(self._transport.fetch, endpoint, request)
+
+    def _authorized[T](
+        self, send: Callable[..., T], endpoint: Api, request: Mapping[str, Any]
+    ) -> T:
         name = _SUBSCRIPTIONS.get(endpoint)
         check = _classify_subscribed(name) if name else classify
 
-        def call(token: str) -> dict[str, Any]:
+        def call(token: str) -> T:
             headers = self._headers(token)
             if "body" in request:
                 headers["Content-Type"] = "application/json"
             secrets = (*self._secrets(), token)
-            return self._transport.call(
-                endpoint, check, secrets=secrets, headers=headers, **request
-            )
+            return send(endpoint, check, secrets=secrets, headers=headers, **request)
 
-        return self._tokens.use(self._config.credential("digikey_client_id"), call)
+        tokens = self._user_tokens if endpoint in _NEED_LOGIN else self._tokens
+        return tokens.use(self._config.credential("digikey_client_id"), call)
 
     def _headers(self, token: str) -> dict[str, str]:
         settings = self._config.digikey
@@ -421,33 +531,123 @@ class DigiKey:
             self._config.credential("digikey_client_secret"),
         )
 
-    def _login(self) -> tuple[str, float]:
+    def scan(self, barcode: str) -> model.Label:
         """
-        An access token and the Unix time it expires at.
+        The part and the quantity behind the barcode of a bag: the digits of an old one, or
+        the text of a 2D one with its separators.
+        """
+        code = barcode.strip("\r\n ")
+        endpoint = Api.BARCODE if code.isdecimal() else Api.BARCODE_2D
+        answer = self._call(endpoint, number=code.translate(str.maketrans(_SEPARATORS)))
+        order = model.positive(answer.get("SalesorderId"))
+        return model.Label(
+            supplier_part_number=model.text(answer.get("DigiKeyPartNumber")),
+            manufacturer=model.text(answer.get("ManufacturerName")),
+            manufacturer_part_number=model.text(answer.get("ManufacturerPartNumber")),
+            description=model.text(answer.get("ProductDescription")),
+            quantity=model.count(answer.get("Quantity")),
+            order_id=None if order is None else str(order),
+            lot_code=model.text(answer.get("LotCode")),
+            date_code=model.text(answer.get("DateCode")),
+            country_of_origin=model.text(answer.get("CountryOfOrigin")),
+        )
+
+    def login_url(self, state: str) -> str:
+        """
+        The address where a person logs in and allows the access. `state` comes back in the
+        answer.
+        """
+        query = {
+            "response_type": "code",
+            "client_id": self._config.credential("digikey_client_id"),
+            "redirect_uri": self._config.digikey.redirect_uri,
+            "state": state,
+        }
+        return f"{_LOGIN_URL}?{urllib.parse.urlencode(query)}"
+
+    def log_in(self, answer: str, state: str) -> None:
+        """
+        Finish a login with the address that the browser was sent to after it. Its code lasts
+        one minute.
+        """
+        said = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(answer.strip()).query))
+        if "code" not in said:
+            reason = f"DigiKey says: {said['error']}" if "error" in said else "it has no code"
+            raise SupplierError(Code.INVALID_QUERY, f"that address is no login: {reason}")
+        if said.get("state") != state:
+            raise SupplierError(Code.INVALID_QUERY, "that address is from another login")
+        redirect = self._config.digikey.redirect_uri
+        with locked(self._login_path):
+            token, expires_at = self._user_token(
+                {
+                    "grant_type": "authorization_code",
+                    "code": said["code"],
+                    "redirect_uri": redirect,
+                },
+                said["code"],
+            )
+        self._user_tokens.keep(self._config.credential("digikey_client_id"), token, expires_at)
+
+    def log_out(self) -> None:
+        """
+        Forget the login on this machine.
+        """
+        self._login_path.unlink(missing_ok=True)
+        self._user_tokens.clear()
+
+    def _renew(self) -> tuple[str, float]:
+        # Another process can have used up the token that this one would have read before.
+        with locked(self._login_path):
+            refresh = model.text(read_private_json(self._login_path).get("refresh_token"))
+            if not refresh:
+                raise SupplierError(
+                    Code.NOT_CONFIGURED,
+                    "DigiKey wants a person to log in for this: run `cuttape login`",
+                )
+            form = {"grant_type": "refresh_token", "refresh_token": refresh}
+            return self._user_token(form, refresh)
+
+    def _user_token(self, form: dict[str, str], secret: str) -> tuple[str, float]:
+        """
+        A person's access token and when it expires. Keeps the refresh token that came with it.
+        """
+        token, expires_at, answer = self._token(form, _classify_login, secret)
+        refresh = model.text(answer.get("refresh_token"))
+        if not refresh:
+            raise SupplierError(Code.BAD_RESPONSE, "DigiKey's token answer has no refresh token")
+        write_private_json(self._login_path, {"refresh_token": refresh})
+        return token, expires_at
+
+    def _login(self) -> tuple[str, float]:
+        return self._token({"grant_type": "client_credentials"}, _classify_token)[:2]
+
+    def _token(
+        self, form: dict[str, str], check: Classify, *secrets: str
+    ) -> tuple[str, float, dict[str, Any]]:
+        """
+        An access token, the Unix time it expires at, and the whole answer.
         """
         client_id, client_secret = self._secrets()
-        form = {
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "grant_type": "client_credentials",
-        }
+        form = {"client_id": client_id, "client_secret": client_secret, **form}
         requested_at = self._now()
-        answer = self._transport.call(
+        response = self._transport.fetch(
             Api.TOKEN,
-            _classify_token,
-            secrets=self._secrets(),
+            check,
+            secrets=(*self._secrets(), *secrets),
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             body=urllib.parse.urlencode(form).encode(),
             # The quota is for the Product Information API, which the token is not in.
             counted=False,
         )
+        # Not by `call`, which would take a refresh token that stays the same for a leak.
+        answer = model.mapping(response.json())
         token, lifetime = (
             model.text(answer.get("access_token")),
             model.count(answer.get("expires_in")),
         )
         if not token or lifetime is None:
             raise SupplierError(Code.BAD_RESPONSE, "DigiKey's token answer has no token")
-        return token, requested_at + lifetime
+        return token, requested_at + lifetime, answer
 
 
 def _currency(answer: dict[str, Any]) -> str | None:
@@ -611,6 +811,45 @@ def _written_price(value: Any) -> float | None:
         return model.price(float(value))
     except (TypeError, ValueError):
         return None
+
+
+def _list_line(part: dict[str, Any]) -> model.CartLine:
+    quantities = model.mappings(part.get("Quantities"))
+    asked = _chosen(quantities, part.get("SelectedQuantityIndex"))
+    packs = model.mappings(asked.get("PackOptions"))
+    pack = _chosen(packs, asked.get("SelectedPackOptionIndex"))
+    wanted = model.positive(asked.get("QuantityRequested"))
+    quantity = model.positive(asked.get("CalculatedQuantity")) or wanted
+    flags = model.mapping(part.get("Flags"))
+    stock = model.count(pack.get("QuantityAvailable"))
+    notes = []
+    if None not in {wanted, quantity} and quantity != wanted:
+        notes.append(f"DigiKey changed the quantity from {wanted}.")
+    if stock is not None and quantity is not None and quantity > stock:
+        notes.append(f"DigiKey has only {stock} to ship now.")
+    if flags.get("IsMarketPlace") is True:
+        notes.append("Sold and shipped by a third party.")
+    numbers = [pack.get("DigiKeyPartNumber"), part.get("DigiKeyPartNumber")]
+    numbers.append(part.get("RequestedPartNumber"))
+    return model.CartLine(
+        supplier_part_number=next(iter(texts(numbers)), None),
+        description=model.text(part.get("Description")),
+        quantity=quantity,
+        unit_price=model.price(pack.get("CalculatedUnitPrice")),
+        total=model.price(pack.get("ExtendedPrice")),
+        problem="DigiKey found no such part" if flags.get("IsMatched") is False else None,
+        notes=notes,
+    )
+
+
+def _chosen(options: Sequence[dict[str, Any]], index: Any) -> dict[str, Any]:
+    """
+    The option at an index, or the first one when the index is not usable.
+    """
+    if not options:
+        return {}
+    place = model.count(index) or 0
+    return options[place if place < len(options) else 0]
 
 
 def _order(sales_order: dict[str, Any]) -> model.OrderState:

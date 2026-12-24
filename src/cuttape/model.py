@@ -168,7 +168,7 @@ class Related:
 @dataclass(frozen=True)
 class CartLine:
     """
-    One line of an order as the supplier has it.
+    One line of a cart as the supplier has it.
     """
 
     supplier_part_number: str | None
@@ -180,6 +180,21 @@ class CartLine:
     problem: str | None
     # What else the supplier says about the line.
     notes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Cart:
+    """
+    A cart at a supplier.
+    """
+
+    cart_id: str
+    currency: str | None
+    total: float | None
+    lines: list[CartLine]
+    # Where a person can see it.
+    url: str | None
+    notes: list[str]
 
 
 @dataclass(frozen=True)
@@ -206,6 +221,25 @@ class Orders:
 
     notes: list[str]
     orders: list[OrderState]
+
+
+@dataclass(frozen=True)
+class Label:
+    """
+    What the barcode on the bag of a part says. Older barcodes have only the part and the
+    quantity.
+    """
+
+    supplier_part_number: str | None
+    manufacturer: str | None
+    manufacturer_part_number: str | None
+    description: str | None
+    # As packed. The bag can hold fewer by now.
+    quantity: int | None
+    order_id: str | None
+    lot_code: str | None
+    date_code: str | None
+    country_of_origin: str | None
 
 
 def makers(parts: Iterable[Part]) -> list[str]:

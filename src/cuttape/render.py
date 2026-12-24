@@ -132,7 +132,7 @@ def _option(option: Mapping[str, Any], currency: str | None) -> Iterator[str]:
 
 def lines(items: Sequence[Mapping[str, Any]], currency: str | None) -> Iterator[str]:
     """
-    The lines of an order.
+    The lines of a cart or an order.
     """
     for item in items:
         yield (
@@ -145,11 +145,39 @@ def lines(items: Sequence[Mapping[str, Any]], currency: str | None) -> Iterator[
         yield from (f"    note: {note}" for note in item["notes"])
 
 
+def cart(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    A cart.
+    """
+    found = document["cart"]
+    yield f"cart {found['cart_id']}, total {_amount(found['total'], found['currency'])}"
+    yield from lines(found["lines"], found["currency"])
+    yield from (f"  note: {note}" for note in found["notes"])
+    if found["url"]:
+        yield f"  see it at {found['url']}"
+    yield f"  next: {document['next']}"
+
+
 def order(document: Mapping[str, Any]) -> Iterator[str]:
     """
     An order that was placed.
     """
     yield from _placed(document["order"])
+
+
+def label(document: Mapping[str, Any]) -> Iterator[str]:
+    """
+    What a barcode stands for.
+    """
+    read = document["label"]
+    yield (
+        f"{shown(read['quantity'])} x {shown(read['supplier_part_number'])}"
+        f"  {shown(read['manufacturer_part_number'])}  {shown(read['manufacturer'])}"
+    )
+    yield f"  {shown(read['description'])}"
+    for name in ("order_id", "lot_code", "date_code", "country_of_origin"):
+        if read[name]:
+            yield f"  {name.replace('_', ' ').replace(' id', '')}: {read[name]}"
 
 
 def orders(document: Mapping[str, Any]) -> Iterator[str]:

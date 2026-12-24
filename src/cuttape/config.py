@@ -12,6 +12,7 @@ disabled = ["automationdirect"]     # not used at all, whatever keys it has
 site = "US"
 language = "en"
 currency = "USD"
+redirect_uri = "https://localhost"  # the OAuth callback of your DigiKey app, for `cuttape login`
 ```
 
 `CUTTAPE_SUPPLIERS=digikey,mouser` in the environment replaces `suppliers` for one run, and turns
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
 
 CONFIG_DIR = Path("~/.config/cuttape")
 STATE_DIR = Path("~/.cache/cuttape")
+# What must survive the cache being cleared: logins.
+DATA_DIR = Path("~/.local/share/cuttape")
 ONLY_VARIABLE = "CUTTAPE_SUPPLIERS"
 DIR_VARIABLE = "CUTTAPE_CONFIG_DIR"
 
@@ -52,6 +55,7 @@ class DigiKeySettings:
     site: str = "US"
     language: str = "en"
     currency: str = "USD"
+    redirect_uri: str = "https://localhost"
 
 
 _TABLES = {"digikey": DigiKeySettings}
@@ -74,6 +78,7 @@ class Config:
     disabled: tuple[str, ...] = ()
     # Whether `suppliers` are the only ones to use, for this run.
     only: bool = False
+    data_dir: Path = field(default_factory=DATA_DIR.expanduser)
 
     def credential(self, name: str) -> str:
         """
@@ -122,10 +127,14 @@ class Config:
 
 def _checked(path: Path, table: str, key: str, value: Any) -> Any:
     """
-    A setting of the right type. They go into HTTP headers.
+    A setting of the right type. `redirect_uri` is an address, and the others go into HTTP
+    headers.
     """
     name = f"{path}: {table}.{key}"
-    if not isinstance(value, str) or not value.isalnum() or not value.isascii():
+    if key == "redirect_uri":
+        if not isinstance(value, str) or not value.startswith("https://"):
+            raise ConfigError(f"{name} must be an https address")
+    elif not isinstance(value, str) or not value.isalnum() or not value.isascii():
         raise ConfigError(f"{name} must be a string of letters and digits")
     return value
 
