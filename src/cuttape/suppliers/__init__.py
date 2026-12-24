@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape.config import ONLY_VARIABLE
 from cuttape.errors import Code, ConfigError, SupplierError
 from cuttape.state import Limits, RateLimiter
-from cuttape.suppliers import automationdirect, base, digikey, mouser
+from cuttape.suppliers import automationdirect, base, digikey, lcsc, mouser
 from cuttape.transport import Effect, Transport, urllib_send
 
 if TYPE_CHECKING:
@@ -51,6 +51,7 @@ SUPPLIERS: dict[str, Entry] = {
         digikey.DigiKey, digikey.LIMITS, ("digikey_client_id", "digikey_client_secret")
     ),
     mouser.NAME: Entry(mouser.Mouser, mouser.LIMITS, ("mouser_api_key",)),
+    lcsc.NAME: Entry(lcsc.Lcsc, lcsc.LIMITS, ("lcsc_api_key", "lcsc_api_secret")),
     automationdirect.NAME: Entry(
         automationdirect.AutomationDirect,
         automationdirect.LIMITS,

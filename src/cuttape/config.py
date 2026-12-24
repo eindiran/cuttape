@@ -6,7 +6,7 @@ Settings come from `~/.config/cuttape/config.toml`, every key of which is option
 ```toml
 suppliers = ["digikey", "mouser"]   # asked when a command names none, the preferred first;
                                     # default: DigiKey
-disabled = ["automationdirect"]     # not used at all, whatever keys it has
+disabled = ["lcsc"]                 # not used at all, whatever keys it has
 
 [digikey]
 site = "US"

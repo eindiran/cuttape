@@ -80,16 +80,17 @@ def test_no_match_suggests_a_search(web: FakeWeb, run: Run) -> None:
     code, document = run("part", "nothing", "--json")
     assert (code, document["status"]) == (1, "no_match")
     assert "Or search by keywords" in document["hint"]
-    assert "Not asked: mouser, automationdirect." in document["hint"]
+    assert "Not asked: mouser, lcsc, automationdirect." in document["hint"]
 
 
 def test_all_means_all_that_are_set_up(web: FakeWeb, run: Run, config: Config) -> None:
-    (config.config_dir / "mouser_api_key").unlink()
+    (config.config_dir / "lcsc_api_secret").unlink()
     web.on(DK_DETAILS_PATH, dk_details())
+    web.on(MOUSER, found(product()))
     web.on("/products/REG1117-33", answer({"message": "Product not found"}, 404))
     code, document = run("part", "REG1117-33", "--from", "all", "--json")
     assert code == 0
-    names = ["digikey", "automationdirect"]
+    names = ["digikey", "mouser", "automationdirect"]
     assert [r["supplier"] for r in document["results"]] == names
 
 
@@ -114,7 +115,7 @@ def test_all_asks_the_preferred_first_and_none_that_is_off(
     chosen = dataclasses.replace(
         config,
         suppliers=("automationdirect", "digikey"),
-        disabled=("digikey",),
+        disabled=("digikey", "lcsc"),
     )
     _, document = run("part", "x-1", "--from", "all", "--json", using=chosen)
     assert [r["supplier"] for r in document["results"]] == ["automationdirect", "mouser"]
@@ -189,7 +190,7 @@ def test_one_failure_keeps_the_other_answers(web: FakeWeb, run: Run) -> None:
 def test_a_supplier_without_search_says_who_has_it(run: Run) -> None:
     code, out = run("search", "bolt", "--from", "automationdirect")
     assert code == 3
-    assert "AutomationDirect has no search here. These have: digikey, mouser" in out
+    assert "AutomationDirect has no search here. These have: digikey, mouser, lcsc" in out
 
 
 @pytest.mark.parametrize(
@@ -397,20 +398,21 @@ def test_a_reader_that_stops_early_is_no_failure(tmp_path: Path) -> None:
 
 
 def test_suppliers(run: Run, config: Config) -> None:
-    (config.config_dir / "mouser_api_key").unlink()
+    (config.config_dir / "lcsc_api_key").unlink()
     code, document = run("suppliers", "--json")
     entries = {e["name"]: e for e in document["suppliers"]}
     assert code == 0
     assert entries["digikey"]["asked_by_default"]
-    assert not entries["mouser"]["ready"]
+    assert entries["mouser"]["ready"]
     assert entries["automationdirect"]["features"] == ["part"]
-    assert "needs mouser_api_key" in run("suppliers")[1]
+    assert "needs lcsc_api_key" in run("suppliers")[1]
 
 
 def test_a_key_that_others_can_read_is_no_missing_key(
     web: FakeWeb, run: Run, config: Config
 ) -> None:
     (config.config_dir / "mouser_api_key").chmod(0o644)
+    (config.config_dir / "lcsc_api_secret").unlink()
     out = run("suppliers")[1]
     assert "mouser (Mouser): not usable" in out
     assert "problem: other users can access" in out

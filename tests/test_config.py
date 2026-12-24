@@ -43,31 +43,29 @@ def test_config_file(tmp_path: Path) -> None:
 def test_supplier_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CUTTAPE_SUPPLIERS", raising=False)
     path = tmp_path / "config.toml"
-    path.write_text(
-        'suppliers = ["mouser", "digikey"]\ndisabled = ["automationdirect"]\n', encoding="utf-8"
-    )
+    path.write_text('suppliers = ["mouser", "digikey"]\ndisabled = ["lcsc"]\n', encoding="utf-8")
     config = load_config(tmp_path, tmp_path)
     assert config.ranked
     assert not load_config(tmp_path / "none", tmp_path).ranked
     assert (config.suppliers, config.disabled, config.only) == (
         ("mouser", "digikey"),
-        ("automationdirect",),
+        ("lcsc",),
         False,
     )
     monkeypatch.setenv("CUTTAPE_SUPPLIERS", "digikey, mouser")
     config = load_config(tmp_path, tmp_path)
     assert (config.suppliers, config.disabled, config.only) == (
         ("digikey", "mouser"),
-        ("automationdirect",),
+        ("lcsc",),
         True,
     )
 
 
 def test_another_config_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "config.toml").write_text('disabled = ["automationdirect"]\n', encoding="utf-8")
+    (tmp_path / "config.toml").write_text('disabled = ["lcsc"]\n', encoding="utf-8")
     monkeypatch.setenv("CUTTAPE_CONFIG_DIR", str(tmp_path))
     config = load_config(state_dir=tmp_path)
-    assert (config.config_dir, config.disabled) == (tmp_path, ("automationdirect",))
+    assert (config.config_dir, config.disabled) == (tmp_path, ("lcsc",))
     monkeypatch.setenv("CUTTAPE_CONFIG_DIR", str(tmp_path / "typo"))
     with pytest.raises(ConfigError, match="CUTTAPE_CONFIG_DIR names no directory"):
         load_config(state_dir=tmp_path)
