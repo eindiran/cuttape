@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import math
 import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -40,17 +41,19 @@ class Status(StrEnum):
     FAILED = "failed"
 
 
-def search(
+def search(  # noqa: PLR0913 - the options of a search
     clients: Sequence[Any],
     keywords: str,
     limit: int = DEFAULT_LIMIT,
     *,
     in_stock: bool,
     parameters: bool = False,
+    offers: bool = True,
 ) -> dict[str, Any]:
     """
     A keyword search as a JSON document, with up to `limit` parts of each supplier. Their
-    `parameters` are long, so they are left out unless asked for.
+    `parameters` are long, so they are left out unless asked for. Without `offers`, each part
+    is only what `_brief` keeps.
     """
 
     def ask(client: Any) -> model.Matches:
@@ -64,7 +67,53 @@ def search(
             if not parameters:
                 for found in result["parts"]:
                     del found["parameters"]
+            if not offers:
+                result["parts"] = [_brief(found) for found in result["parts"]]
     return document
+
+
+def _brief(part: dict[str, Any]) -> dict[str, Any]:
+    """
+    What it takes to choose among many parts: what a part is, its stock, and the offer that
+    allows the smallest order.
+    """
+    kept = (
+        "manufacturer",
+        "manufacturer_part_number",
+        "description",
+        "stock",
+        "lifecycle",
+    )
+    brief = {key: part[key] for key in kept}
+    # Usually without a value, or not asked for.
+    brief |= {key: part[key] for key in ("notes", "parameters") if part.get(key)}
+    offers = sorted(part["offers"], key=_order_size)
+    if not offers:
+        return {**brief, "smallest_order": None, "other_offers": 0}
+    first = offers[0]
+    prices = first["price_breaks"]
+    smallest = {
+        "supplier_part_number": first["supplier_part_number"],
+        "quantity": first["min_order_quantity"],
+        "unit_price": prices[0][1] if prices else None,
+        "marketplace": first["marketplace"],
+    }
+    return {**brief, "smallest_order": smallest, "other_offers": len(offers) - 1}
+
+
+def _order_size(offer: dict[str, Any]) -> tuple[bool, float, bool, float]:
+    """
+    Sorts offers: those in stock first, then by the least one can buy, then by who sells it and
+    the price.
+    """
+    prices = offer["price_breaks"]
+    price = prices[0][1] if prices else None
+    return (
+        offer["stock"] == 0,
+        offer["min_order_quantity"] or math.inf,
+        bool(offer["marketplace"]),
+        math.inf if price is None else price,
+    )
 
 
 def part(

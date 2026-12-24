@@ -13,6 +13,7 @@ from cuttape.config import Config
 from cuttape.errors import SupplierError
 from cuttape.state import Limits, RateLimiter
 from cuttape.suppliers import Connect
+from cuttape.suppliers.digikey import DigiKey
 from cuttape.transport import Effect, Response
 from fakes import DK_KEYWORD_PATH, Clock, FakeWeb, dk_error, dk_keyword, dk_product
 
@@ -21,6 +22,35 @@ def _search(client: Any, keywords: str, **options: Any) -> dict[str, Any]:
     options.setdefault("in_stock", False)
     document = lookup.search([client], keywords, 10, **options)
     return document["results"][0]
+
+
+def test_brief_results_have_the_smallest_order(web: FakeWeb, digikey: DigiKey) -> None:
+    web.on(
+        DK_KEYWORD_PATH,
+        dk_keyword(
+            dk_product(),
+            dk_product(ManufacturerProductNumber="BARE", ProductVariations=[]),
+            total=2,
+        ),
+    )
+    first, bare = _search(digikey, "reg1117", offers=False)["parts"]
+    assert first["smallest_order"] == {
+        "supplier_part_number": "497-1-1-ND",
+        "quantity": 1,
+        "unit_price": 0.55,
+        "marketplace": False,
+    }
+    assert first["other_offers"] == 1
+    assert not {"offers", "parameters", "product_url", "notes"} & set(first)
+    assert (bare["smallest_order"], bare["other_offers"]) == (None, 0)
+
+
+def test_brief_results_prefer_an_offer_in_stock(web: FakeWeb, digikey: DigiKey) -> None:
+    gone, reel = dk_product()["ProductVariations"][::-1]
+    gone["QuantityAvailableforPackageType"] = 0
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(ProductVariations=[gone, reel]), total=1))
+    (part,) = _search(digikey, "reg1117", offers=False)["parts"]
+    assert part["smallest_order"]["quantity"] == 2500
 
 
 def test_digikeys_own_count_decides(web: FakeWeb, config: Config, connect: Connect) -> None:

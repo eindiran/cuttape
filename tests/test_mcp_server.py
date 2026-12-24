@@ -25,7 +25,9 @@ from fakes import (
     FakeWeb,
     answer,
     dk_details,
+    dk_keyword,
     dk_link,
+    dk_product,
 )
 from test_mouser import found, product
 
@@ -160,6 +162,16 @@ def test_get_part(web: FakeWeb, config: Config, connect: Connect) -> None:
     other = {"part_number": "REG1117-33", "manufacturer": "Other Co"}
     document = _call(config, connect, "get_part", other).structured_content
     assert document["status"] == "no_match"
+
+
+def test_searches_are_brief_unless_offers_are_asked_for(
+    web: FakeWeb, config: Config, connect: Connect
+) -> None:
+    web.on(DK_KEYWORD_PATH, dk_keyword(dk_product(), total=1))
+    for more, key in (({}, "smallest_order"), ({"offers": True}, "offers")):
+        arguments = {"keywords": "reg1117", **more}
+        document = _call(config, connect, "search_parts", arguments).structured_content
+        assert key in document["results"][0]["parts"][0]
 
 
 def test_partial_failure(web: FakeWeb, config: Config, connect: Connect) -> None:
