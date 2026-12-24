@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import linked_files, numbered, one_part, part_files, texts
+from cuttape.suppliers.base import Client, linked_files, numbered, one_part, part_files, texts
 from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
@@ -171,7 +171,7 @@ def _said(errors: Any) -> list[str]:
     ]
 
 
-class Mouser:
+class Mouser(Client):
     """
     Looks parts up at Mouser, fills carts and orders them. Safe to use from several threads.
     """
@@ -503,6 +503,7 @@ def _part(product: dict[str, Any]) -> model.Part:
     discontinued = str(product.get("IsDiscontinued")).lower() == "true"
     number = model.text(product.get("MouserPartNumber"))
     return model.Part(
+        category=model.text(product.get("Category")),
         manufacturer=model.text(product.get("Manufacturer")),
         manufacturer_part_number=model.text(product.get("ManufacturerPartNumber")),
         description=model.text(product.get("Description")),

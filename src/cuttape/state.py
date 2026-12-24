@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _MINUTE_S = 60.0
+_HOUR_S = 3600.0
 _DAY_S = 86400.0
 # Longest a lookup sleeps for a rate limit before it reports the limit instead (seconds).
 MAX_WAIT_S = 10.0
@@ -36,6 +37,9 @@ class Limits:
 
     per_minute: int
     per_day: int
+    # The supplier's answers say how many calls are left. That is used in place of the count
+    # kept here, which can only guess when the supplier's day starts.
+    stated: bool = False
 
 
 def read_private_json(path: Path) -> dict[str, Any]:
@@ -143,17 +147,41 @@ class RateLimiter:
                 raise SupplierError(
                     Code.DAILY_QUOTA, "the daily quota is used up", state["blocked_until"] - now
                 )
-            if len(calls) >= self._limits.per_day:
+            if len(calls) >= self._limits.per_day and not self._limits.stated:
+                first = calls[-self._limits.per_day]
+                soon = sum(first <= t <= first + _HOUR_S for t in calls)
                 raise SupplierError(
                     Code.DAILY_QUOTA,
-                    f"{self._limits.per_day} calls were made in the last 24 hours",
-                    calls[-self._limits.per_day] + _DAY_S - now,
+                    f"{self._limits.per_day} calls were made in the last 24 hours. After the "
+                    f"wait they become free one by one, {soon} in the first hour",
+                    first + _DAY_S - now,
                 )
             minute = [t for t in calls if t > now - _MINUTE_S]
             if len(minute) >= self._limits.per_minute:
                 return minute[-self._limits.per_minute] + _MINUTE_S - now + 0.01
             calls.append(now)
             return None
+
+    def left(self) -> tuple[int, int]:
+        """
+        How many calls are left now, and how many are allowed in 24 hours.
+        """
+        with self._locked() as state:
+            allowed = self._limits.per_day
+            if self._now() < state["blocked_until"]:
+                return 0, allowed
+            if self._limits.stated:
+                told = state.get("told")
+                known = isinstance(told, list) and len(told) == 2  # noqa: PLR2004 - a pair
+                return (told[0], told[1]) if known else (allowed, allowed)
+            return max(0, allowed - len(state["calls"])), allowed
+
+    def told(self, left: int, allowed: int) -> None:
+        """
+        Keep what the supplier said about the calls left and those allowed.
+        """
+        with self._locked() as state:
+            state["told"] = [left, allowed]
 
     def block(self, seconds: float) -> None:
         """

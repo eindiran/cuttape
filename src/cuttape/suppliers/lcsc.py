@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from cuttape import model
 from cuttape.errors import Code, SupplierError
 from cuttape.state import Limits
-from cuttape.suppliers.base import linked_files, numbered, one_part, part_files, texts
+from cuttape.suppliers.base import Client, linked_files, numbered, one_part, part_files, texts
 from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
@@ -113,7 +113,7 @@ def classify(response: Response, retry_after_s: float | None) -> SupplierError |
     return SupplierError(kind, f"{said} (code {code})", retry_after_s)
 
 
-class Lcsc:
+class Lcsc(Client):
     """
     Looks parts up at LCSC and fills carts. Safe to use from several threads.
     """

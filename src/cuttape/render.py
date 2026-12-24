@@ -61,6 +61,8 @@ def _part(part: Mapping[str, Any], currency: str | None) -> Iterator[str]:
     number = next(filter(None, numbers), None)
     yield "  " + "  ".join(filter(None, (shown(number), part["manufacturer"])))
     yield f"    {shown(part['description'])}"
+    if part["category"]:
+        yield f"    category {part['category']}"
     yield (
         f"    stock {shown(part['stock'])}, "
         f"lead time {'unknown' if lead is None else f'{lead} days'}, "

@@ -89,7 +89,12 @@ def _several(value: str) -> list[str]:
 def _search(args: argparse.Namespace, config: Config, connect: Connect) -> dict[str, Any]:
     clients = [connect(config, n, (Effect.READ,)) for n in _asked(args, config, "search")]
     return lookup.search(
-        clients, args.query, args.limit, in_stock=args.in_stock, parameters=args.parameters
+        clients,
+        args.query,
+        args.limit,
+        in_stock=args.in_stock,
+        category=args.category,
+        parameters=args.parameters,
     )
 
 
@@ -372,6 +377,13 @@ def _parser() -> argparse.ArgumentParser:
         help=f"most parts per supplier, up to {lookup.MAX_LIMIT} (default: {lookup.DEFAULT_LIMIT})",
     )
     search.add_argument("--in-stock", action="store_true", help="only parts in stock")
+    search.add_argument(
+        "--category",
+        type=_text,
+        metavar="WORDS",
+        help='only DigiKey\'s categories with these words in their name, such as "motion hardware" '
+        "for rails, belts and framing",
+    )
     search.add_argument(
         "--parameters", action="store_true", help="show ratings and dimensions, from DigiKey"
     )

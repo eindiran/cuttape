@@ -66,6 +66,8 @@ class Part:
     notes: list[str] = field(default_factory=list)
     # Ratings and dimensions by name, in the supplier's words. None where cuttape gets none.
     parameters: dict[str, str] | None = None
+    # The supplier's category, the narrowest it states.
+    category: str | None = None
 
 
 @dataclass(frozen=True)

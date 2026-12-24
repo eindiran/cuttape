@@ -14,15 +14,38 @@ from cuttape.errors import Code, SupplierError
 from cuttape.state import read_private_json, write_private_json
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
     from pathlib import Path
 
-    from cuttape.transport import Response
+    from cuttape.transport import Response, Transport
 
 
 # Fewer characters begin too many numbers.
 _MIN_START_CHARS = 4
 _MAX_LONGER = 5
+# Below this part of the calls allowed, results say how many are left.
+_FEW_CALLS = 0.1
+
+
+class Client:
+    """
+    What the clients of all suppliers share.
+    """
+
+    label: str
+    _transport: Transport
+
+    def quota_notes(self) -> list[str]:
+        """
+        A warning when few calls are left for the day.
+        """
+        left, allowed = self._transport.calls_left()
+        if left > allowed * _FEW_CALLS:
+            return []
+        return [
+            f"{left} of {self.label}'s {allowed} calls a day are left. Keep them for the parts "
+            "you have chosen."
+        ]
 
 
 @runtime_checkable
@@ -34,6 +57,28 @@ class Searches(Protocol):
     def search(self, keywords: str, limit: int, *, in_stock: bool) -> model.Matches:
         """
         The first `limit` keyword matches.
+        """
+        ...
+
+
+@runtime_checkable
+class HasCategories(Protocol):
+    """
+    Has a keyword search that can be limited to categories.
+    """
+
+    def categories(self, words: str) -> dict[str, str]:
+        """
+        The names of the categories with all these words, by ID. Raises `SupplierError` when
+        there are none or too many.
+        """
+        ...
+
+    def search(
+        self, keywords: str, limit: int, *, in_stock: bool, categories: Collection[str] = ()
+    ) -> model.Matches:
+        """
+        The first `limit` keyword matches in the categories with these IDs, or in all.
         """
         ...
 

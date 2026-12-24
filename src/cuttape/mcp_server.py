@@ -208,7 +208,7 @@ def build(  # noqa: PLR0915 - one tool after the other
     def not_asked(chosen: Sequence[str] | None) -> list[str]:
         return [name for name in names if name not in (chosen or default)]
 
-    def search_parts(
+    def search_parts(  # noqa: PLR0913, PLR0917 - the options of the tool
         keywords: Annotated[
             str,
             Field(
@@ -222,6 +222,22 @@ def build(  # noqa: PLR0915 - one tool after the other
             int, Field(description="Most parts per supplier.", ge=1, le=lookup.MAX_LIMIT)
         ] = lookup.DEFAULT_LIMIT,
         in_stock: Annotated[bool, Field(description="Only parts in stock.")] = False,
+        category: Annotated[
+            str | None,
+            Field(
+                description="Search only DigiKey's categories with these words in their name: "
+                '"motion hardware" has rails, bearings, belts, pulleys and framing, "stepper '
+                'motors" only those. Each part found shows its category.',
+                pattern=r"\S",
+            ),
+        ] = None,
+        offers: Annotated[
+            bool,
+            Field(
+                description="Add all offers with their price breaks, and the links. Long: "
+                "get_part has them for one part."
+            ),
+        ] = False,
         parameters: Annotated[
             bool,
             Field(
@@ -233,13 +249,22 @@ def build(  # noqa: PLR0915 - one tool after the other
         """
         Search parts by keywords, such as a value, a package or part of a part number. For a
         known number use get_part, whose description explains offers and prices.
+
+        Common words match unrelated parts: "linear rail" finds op amps. Look at the categories
+        of what comes back, and give one. Before concluding that a supplier does not sell a kind
+        of part, search its category with one or two words.
+
+        smallest_order is the offer that allows the least pieces, preferring stock, and
+        other_offers counts the others. Use get_part to price a quantity.
         """
         return lookup.search(
             asked(suppliers or searched),
             keywords.strip(),
             limit,
             in_stock=in_stock,
+            category=(category or "").strip() or None,
             parameters=parameters,
+            offers=offers,
         )
 
     def get_part(
