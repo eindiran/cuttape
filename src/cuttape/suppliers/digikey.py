@@ -33,7 +33,7 @@ from cuttape.suppliers.base import (
 from cuttape.transport import Effect, Endpoint, fetch_public
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from cuttape.config import Config
     from cuttape.transport import Classify, Response, Transport
@@ -48,6 +48,7 @@ class Api(Endpoint):
 
     TOKEN = ("POST", "https://api.digikey.com/v1/oauth2/token", Effect.READ)
     KEYWORD = ("POST", "https://api.digikey.com/products/v4/search/keyword", Effect.READ)
+    CATEGORIES = ("GET", "https://api.digikey.com/products/v4/search/categories", Effect.READ)
     DETAILS = (
         "GET",
         "https://api.digikey.com/products/v4/search/{number}/productdetails",
@@ -95,6 +96,8 @@ LIMITS = Limits(per_minute=120, per_day=1000, stated=True)
 _MAX_KEYWORD_CHARS = 250
 # The most products one search returns.
 _MAX_PRODUCTS = 50
+# The most categories to search in at once.
+_MAX_CATEGORIES = 10
 # "Keyword search data is cached and may be up to 24 hours stale."
 # https://developer.digikey.com/faq
 _KEYWORD_AGE_H = 24
@@ -231,12 +234,45 @@ class DigiKey(Client):
             renew_early_s=_RENEW_EARLY_S,
             now=now,
         )
+        self._category_names: dict[str, str] = {}
 
-    def search(self, keywords: str, limit: int, *, in_stock: bool) -> model.Matches:
+    def categories(self, words: str) -> dict[str, str]:
         """
-        The first `limit` keyword matches, exact part number matches before the others.
+        The names of the categories with all these words, by ID, or the only one with this
+        name. The list is loaded once.
+
+        Raises `SupplierError` when there are none or too many.
         """
-        products, answer, retrieved_at = self._keyword(keywords, limit, in_stock=in_stock)
+        if not self._category_names:
+            self._category_names = dict(_category_names(self._call(Api.CATEGORIES)))
+        names, asked = self._category_names, words.casefold()
+        found = {i: n for i, n in names.items() if n.casefold() == asked} or {
+            i: n for i, n in names.items() if all(w in n.casefold() for w in asked.split())
+        }
+        if not found:
+            raise SupplierError(
+                Code.INVALID_QUERY,
+                f'no category of DigiKey has "{words}" in its name. Use fewer words, or the '
+                "category of a part that a search shows",
+            )
+        if len(found) > _MAX_CATEGORIES:
+            raise SupplierError(
+                Code.INVALID_QUERY,
+                f'{len(found)} categories of DigiKey have "{words}" in their name. Choose from: '
+                f"{'; '.join(found.values())}",
+            )
+        return found
+
+    def search(
+        self, keywords: str, limit: int, *, in_stock: bool, categories: Collection[str] = ()
+    ) -> model.Matches:
+        """
+        The first `limit` keyword matches, exact part number matches before the others, in the
+        categories with these IDs or in all.
+        """
+        products, answer, retrieved_at = self._keyword(
+            keywords, limit, in_stock=in_stock, categories=categories
+        )
         found = [_part(product) for product in products]
         if in_stock:
             # The filter is not documented to cover ExactMatches.
@@ -255,15 +291,20 @@ class DigiKey(Client):
         )
 
     def _keyword(
-        self, keywords: str, limit: int, *, in_stock: bool
+        self, keywords: str, limit: int, *, in_stock: bool, categories: Collection[str] = ()
     ) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
         """
         The distinct products of a keyword search, the whole answer, and when it came.
         """
         _check_length(keywords)
         request: dict[str, Any] = {"Keywords": keywords, "Limit": limit, "Offset": 0}
+        filters: dict[str, Any] = {}
         if in_stock:
-            request["FilterOptionsRequest"] = {"SearchOptions": ["InStock"]}
+            filters["SearchOptions"] = ["InStock"]
+        if categories:
+            filters["CategoryFilter"] = [{"Id": i} for i in categories]
+        if filters:
+            request["FilterOptionsRequest"] = filters
         answer = self._call(Api.KEYWORD, body=json.dumps(request).encode())
         if not isinstance(answer.get("Products"), list):
             raise SupplierError(Code.BAD_RESPONSE, "DigiKey's answer has no product list")
@@ -771,7 +812,29 @@ def _part(product: dict[str, Any]) -> model.Part:
         offers=offers,
         notes=_notes(product),
         parameters=_parameters(product),
+        category=_category(product),
     )
+
+
+def _category(product: dict[str, Any]) -> str | None:
+    """
+    The narrowest category. Each one holds the next in a list of one.
+    """
+    name, category = None, model.mapping(product.get("Category"))
+    while category:
+        name = model.text(category.get("Name")) or name
+        category = next(iter(model.mappings(category.get("ChildCategories"))), {})
+    return name
+
+
+def _category_names(document: dict[str, Any], key: str = "Categories") -> Iterator[tuple[str, str]]:
+    """
+    The IDs and names of a category list, from all its levels.
+    """
+    for category in model.mappings(document.get(key)):
+        if name := model.text(category.get("Name")):
+            yield str(category.get("CategoryId")), name
+        yield from _category_names(category, "Children")
 
 
 def _related(linked: Sequence[tuple[str, dict[str, Any]]]) -> list[model.RelatedPart]:

@@ -14,7 +14,7 @@ from cuttape.errors import Code, SupplierError
 from cuttape.state import read_private_json, write_private_json
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
     from pathlib import Path
 
     from cuttape.transport import Response, Transport
@@ -57,6 +57,28 @@ class Searches(Protocol):
     def search(self, keywords: str, limit: int, *, in_stock: bool) -> model.Matches:
         """
         The first `limit` keyword matches.
+        """
+        ...
+
+
+@runtime_checkable
+class HasCategories(Protocol):
+    """
+    Has a keyword search that can be limited to categories.
+    """
+
+    def categories(self, words: str) -> dict[str, str]:
+        """
+        The names of the categories with all these words, by ID. Raises `SupplierError` when
+        there are none or too many.
+        """
+        ...
+
+    def search(
+        self, keywords: str, limit: int, *, in_stock: bool, categories: Collection[str] = ()
+    ) -> model.Matches:
+        """
+        The first `limit` keyword matches in the categories with these IDs, or in all.
         """
         ...
 

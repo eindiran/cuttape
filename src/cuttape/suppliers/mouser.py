@@ -503,6 +503,7 @@ def _part(product: dict[str, Any]) -> model.Part:
     discontinued = str(product.get("IsDiscontinued")).lower() == "true"
     number = model.text(product.get("MouserPartNumber"))
     return model.Part(
+        category=model.text(product.get("Category")),
         manufacturer=model.text(product.get("Manufacturer")),
         manufacturer_part_number=model.text(product.get("ManufacturerPartNumber")),
         description=model.text(product.get("Description")),

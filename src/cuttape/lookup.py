@@ -17,11 +17,13 @@ from cuttape import model, suppliers
 from cuttape.errors import Code, SupplierError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
-# How suppliers write sizes and values. DigiKey finds "6.00mm" but not "6mm".
+# Each word left out of a search that found nothing is one more call.
+_MAX_DROPPED = 3
+# How suppliers write sizes and values. DigiKey often finds "6.00mm" but not "6mm".
 WORDING = 'M3X0.5, 6.00mm, 0.236", 0.1uF, 10 kOhms, 700 mA'
 
 
@@ -47,6 +49,7 @@ def search(  # noqa: PLR0913 - the options of a search
     limit: int = DEFAULT_LIMIT,
     *,
     in_stock: bool,
+    category: str | None = None,
     parameters: bool = False,
     offers: bool = True,
 ) -> dict[str, Any]:
@@ -54,15 +57,29 @@ def search(  # noqa: PLR0913 - the options of a search
     A keyword search as a JSON document, with up to `limit` parts of each supplier. Their
     `parameters` are long, so they are left out unless asked for. Without `offers`, each part
     is only what `_brief` keeps.
+
+    `category` has words of the names of categories, for suppliers that can search in those.
+    When nothing fits all keywords, the first few of them are searched for.
     """
+    searched: dict[str, str] = {}
 
     def ask(client: Any) -> model.Matches:
-        return suppliers.need(client, "search").search(keywords, limit, in_stock=in_stock)
+        find = suppliers.need(client, "search").search
+        notes, where = _in_category(client, category) if category else ([], {})
+        matches, words = find(keywords, limit, in_stock=in_stock, **where), keywords
+        for shorter in _shorter(keywords):
+            if matches.total_matches != 0:
+                break
+            matches, words = find(shorter, limit, in_stock=in_stock, **where), shorter
+        searched[client.name] = words
+        if words != keywords and matches.parts:
+            notes.append(f'Nothing fits every word. These parts fit "{words}".')
+        return dataclasses.replace(matches, notes=[*notes, *matches.notes])
 
     document = _ask_all(clients, keywords, ask)
     for result in document["results"]:
         if result["error"] is None:
-            missing = _missing_words(keywords, result["parts"])
+            missing = _missing_words(searched[result["supplier"]], result["parts"])
             result["notes"] += _search_notes(result, limit, missing, in_stock=in_stock)
             if not parameters:
                 for found in result["parts"]:
@@ -70,6 +87,25 @@ def search(  # noqa: PLR0913 - the options of a search
             if not offers:
                 result["parts"] = [_brief(found) for found in result["parts"]]
     return document
+
+
+def _in_category(client: Any, words: str) -> tuple[list[str], dict[str, Any]]:
+    """
+    A note on where a supplier searches, and what its search needs for that.
+    """
+    if not isinstance(client, suppliers.FEATURES["categories"]):
+        return [f"{client.label} has no search by category, so these are from all of them."], {}
+    found = client.categories(words)
+    return [f"Only in the category {'; '.join(found.values())}."], {"categories": list(found)}
+
+
+def _shorter(keywords: str) -> Iterator[str]:
+    """
+    The keywords without the last word, the last two and so on, as long as two are left.
+    """
+    words = keywords.split()
+    for dropped in range(1, min(_MAX_DROPPED, len(words) - 2) + 1):
+        yield " ".join(words[:-dropped])
 
 
 def _brief(part: dict[str, Any]) -> dict[str, Any]:
@@ -81,6 +117,7 @@ def _brief(part: dict[str, Any]) -> dict[str, Any]:
         "manufacturer",
         "manufacturer_part_number",
         "description",
+        "category",
         "stock",
         "lifecycle",
     )
@@ -313,7 +350,7 @@ def _search_notes(
         advice = f", or write sizes and values the way suppliers do: {WORDING}" if has_value else ""
         loose = [
             f"In no number or description shown: {words}. These can be other kinds of parts. "
-            f"Try fewer or other words{advice}."
+            f"Try fewer or other words, or a category{advice}."
         ]
     shown, total = len(result["parts"]), result["total_matches"]
     count = f"Only {shown} of {total}" if total is not None else f"Only the first {shown}"

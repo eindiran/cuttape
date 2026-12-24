@@ -62,6 +62,7 @@ def test_every_request_this_program_can_make() -> None:
     assert made == {
         ("read", "POST", "https://api.digikey.com/v1/oauth2/token"),
         ("read", "POST", f"{digikey}/keyword"),
+        ("read", "GET", f"{digikey}/categories"),
         ("read", "GET", f"{digikey}/{{number}}/productdetails"),
         ("read", "GET", f"{digikey}/{{number}}/media"),
         ("account", "POST", "https://api.digikey.com/mylists/v1/lists"),

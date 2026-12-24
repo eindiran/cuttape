@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 # What a feature is called for users, and the protocol that has it.
 FEATURES: dict[str, type] = {
     "search": base.Searches,
+    "categories": base.HasCategories,
     "part": base.LooksUp,
     "files": base.HasFiles,
     "related": base.HasRelated,
