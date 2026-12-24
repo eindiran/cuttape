@@ -121,6 +121,12 @@ def place(  # noqa: PLR0913 - what identifies an order
             Code.NOT_ALLOWED,
             "the supplier did not state all of the lines, quantities, total, currency and address",
         )
+    expected = config.orders.currency
+    if expected is not None and shown.currency.upper() != expected.upper():
+        raise SupplierError(
+            Code.NOT_ALLOWED,
+            f"the order is in {shown.currency}, not {expected.upper()} as set under [orders]",
+        )
     limit = config.orders.max_total
     if limit is not None and shown.total > limit:
         raise SupplierError(

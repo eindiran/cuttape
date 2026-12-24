@@ -35,9 +35,17 @@ def test_malformed_credential_is_not_quoted(config: Config) -> None:
 def test_config_file(tmp_path: Path) -> None:
     assert load_config(tmp_path, tmp_path).digikey.currency == "USD"
     path = tmp_path / "config.toml"
-    path.write_text('[digikey]\nsite = "DE"\n', encoding="utf-8")
-    settings = load_config(tmp_path, tmp_path).digikey
-    assert (settings.site, settings.language) == ("DE", "en")
+    path.write_text(
+        '[digikey]\nsite = "DE"\n[orders]\nallow = true\nmax_total = 200\ncurrency = "EUR"\n',
+        encoding="utf-8",
+    )
+    loaded = load_config(tmp_path, tmp_path)
+    assert (loaded.digikey.site, loaded.digikey.language) == ("DE", "en")
+    assert (loaded.orders.allow, loaded.orders.max_total, loaded.orders.currency) == (
+        True,
+        200,
+        "EUR",
+    )
 
 
 def test_supplier_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,6 +90,9 @@ def test_another_config_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         "suppliers = []",
         "disabled = 1",
         "[digikey]\nredirect_uri = 'http://localhost'",
+        "[orders]\ncurrency = 'US$'",
+        "[orders]\ncurrency = 'EURO'",
+        "[orders]\ncurrency = 123",
     ],
 )
 def test_bad_config_file(tmp_path: Path, content: str) -> None:
