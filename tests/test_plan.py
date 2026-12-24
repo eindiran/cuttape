@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from cuttape import cli, model
+from cuttape import cli, model, render
 from cuttape.config import Config
 from cuttape.errors import Code, SupplierError
 from cuttape.plan import PlanCancelledError, Wanted, parse, plan
@@ -161,8 +161,20 @@ def test_plans_trade_orders_for_money() -> None:
         ("digikey+mouser", 2.0, 0),
     ]
     assert document["plans"][-1]["orders"] == [
-        {"supplier": "digikey", "total": 1.0, "part_numbers": ["A"], "third_party": []},
-        {"supplier": "mouser", "total": 1.0, "part_numbers": ["B"], "third_party": []},
+        {
+            "supplier": "digikey",
+            "currency": "USD",
+            "total": 1.0,
+            "part_numbers": ["A"],
+            "third_party": [],
+        },
+        {
+            "supplier": "mouser",
+            "currency": "USD",
+            "total": 1.0,
+            "part_numbers": ["B"],
+            "third_party": [],
+        },
     ]
 
 
@@ -203,8 +215,31 @@ def test_the_same_part_twice_is_bought_together() -> None:
 def test_other_currencies_are_not_added_up() -> None:
     shops = [Shop("digikey", A=simple(1.0)), Shop("mouser", "EUR", A=simple(0.1))]
     document = plan(shops, [Wanted("A", 1)])
-    assert plans(document) == [("digikey", 1.0, 0)]
-    assert document["parts"][0]["unavailable"][0]["reason"] == "priced in EUR"
+    assert document["currency"] is None
+    assert plans(document) == [("digikey", 1.0, 0), ("mouser", 0.1, 0)]
+    assert [p["currency"] for p in document["plans"]] == ["USD", "EUR"]
+    assert [(o["supplier"], o["currency"]) for o in document["parts"][0]["options"]] == [
+        ("digikey", "USD"),
+        ("mouser", "EUR"),
+    ]
+
+
+def test_different_currencies_combine_only_to_cover_missing_parts() -> None:
+    shops = [Shop("digikey", "EUR", A=simple(1.0)), Shop("lcsc", "USD", B=simple(2.0))]
+    document = plan(shops, [Wanted("A", 1), Wanted("B", 1)])
+    assert document["status"] == "found"
+    assert document["currency"] is None
+    first = document["plans"][0]
+    assert (first["total"], first["currency"], first["totals"]) == (
+        None,
+        None,
+        {"EUR": 1.0, "USD": 2.0},
+    )
+    assert [o["supplier"] for o in first["orders"]] == ["digikey", "lcsc"]
+    rendered = "\n".join(render.plan(document))
+    assert "DigiKey + LCSC: 1.00 EUR + 2.00 USD, all parts" in rendered
+    assert "DigiKey 1.00 EUR: A" in rendered
+    assert "LCSC 2.00 USD: B" in rendered
 
 
 def test_different_manufacturers_are_pointed_out() -> None:
