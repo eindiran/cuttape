@@ -264,14 +264,7 @@ def _option(supplier: str, matches: model.Matches, wanted: Wanted) -> Option | s
     enough = [w for w in ways if w[1].stock is None or w[1].stock >= w[2][0]]
     if not enough:
         return _reason(parts, wanted.quantity, priced=bool(ways))
-    makers = model.different_makers(model.makers(parts))
-    if len(makers) > 1 and not wanted.manufacturer:
-        # The cheapest is often a copy with other ratings, and the only one in stock can be
-        # another product.
-        able = model.different_makers(model.makers(p for p, _, _ in enough))
-        said = f"several manufacturers use this number, name one: {', '.join(able)}"
-        if others := [m for m in makers if not any(model.same_maker(m, a) for a in able)]:
-            said += f". Listed too, but not to be had in this quantity: {', '.join(others)}"
+    if not wanted.manufacturer and (said := _ambiguous_makers(parts, enough)):
         return said
     part, offer, (quantity, price) = min(enough, key=_expense)
     return Option(
@@ -288,6 +281,33 @@ def _option(supplier: str, matches: model.Matches, wanted: Wanted) -> Option | s
         lifecycle=part.lifecycle,
         notes=[*matches.notes, *part.notes],
     )
+
+
+def _ambiguous_makers(
+    parts: Sequence[model.Part], enough: Sequence[tuple[model.Part, model.Offer, tuple[int, float]]]
+) -> str | None:
+    """
+    A reason to refuse when several parts share a number and may be by different manufacturers,
+    including listings whose manufacturer is not stated.
+    """
+    makers = model.different_makers(model.makers(parts))
+    has_unknown = any(p.manufacturer is None for p in parts)
+    if len(makers) <= 1 and not (len(parts) > 1 and has_unknown):
+        return None
+    if not makers:
+        return "several parts use this number without naming their manufacturer"
+    # The cheapest is often a copy with other ratings, and the only one in stock can be
+    # another product.
+    able = model.different_makers(model.makers(p for p, _, _ in enough))
+    unknown_able = any(p.manufacturer is None for p, _, _ in enough)
+    able_shown = [*able, *(["an unstated manufacturer"] if unknown_able else [])]
+    said = f"several manufacturers use this number, name one: {', '.join(able_shown)}"
+    others = [m for m in makers if not any(model.same_maker(m, a) for a in able)]
+    if has_unknown and not unknown_able:
+        others.append("an unstated manufacturer")
+    if others:
+        said += f". Listed too, but not to be had in this quantity: {', '.join(others)}"
+    return said
 
 
 def _ways(offer: model.Offer, wanted: int) -> Iterator[tuple[int, float]]:

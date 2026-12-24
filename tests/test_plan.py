@@ -128,6 +128,22 @@ def test_a_custom_reel_is_not_chosen_at_the_same_price() -> None:
             "several manufacturers use this number, name one: Washers. Listed too, but not to be "
             "had in this quantity: Acme",
         ),
+        (
+            [part(offer((1, 0.2)), maker="Acme"), part(offer((1, 0.1)), maker=None)],
+            None,
+            "several manufacturers use this number, name one: Acme, an unstated manufacturer",
+        ),
+        (
+            [part(offer((1, 9.0), stock=0), maker="Acme"), part(offer((1, 0.1)), maker=None)],
+            None,
+            "several manufacturers use this number, name one: an unstated manufacturer. "
+            "Listed too, but not to be had in this quantity: Acme",
+        ),
+        (
+            [part(offer((1, 0.2)), maker=None), part(offer((1, 0.1)), maker=None)],
+            None,
+            "several parts use this number without naming their manufacturer",
+        ),
         (SupplierError(Code.INVALID_QUERY, "too short"), None, "too short"),
     ],
 )
