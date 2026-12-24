@@ -51,7 +51,7 @@ in one project's MCP settings, `CUTTAPE_SUPPLIERS=digikey,mouser` allows only th
 
 | Command | - |
 | --- | --- |
-| `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock`, `--category "motion hardware"` for one of DigiKey's categories, `--parameters` |
+| `cuttape search KEYWORDS` | Searches by keywords. `--limit N`, `--in-stock`, `--category WORDS`, `--parameters` |
 | `cuttape part NUMBER` | Looks up one manufacturer or supplier number. `--manufacturer NAME` |
 | `cuttape related NUMBER` | Lists DigiKey's substitutes, or mating parts and the like with `--kind accessories` |
 | `cuttape files NUMBER`, `download NUMBER` | Lists or saves files. `--kind cad`, `--match step` |
@@ -83,4 +83,4 @@ answer was lost or unclear.
 ## Limits and terms
 
 Calls are counted in `~/.cache/cuttape/` against each supplier's limits, over 24 hours, for this
-machine only. DigiKey states how many calls are left, and that count is used instead.
+machine only.
